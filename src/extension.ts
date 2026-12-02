@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { DiagnosticInfo, Verdict, countSixtySeven, formatFinding, isJudgeable, judgeSource, madeWorse, sanitizeOptions } from "./judge";
+import { DiagnosticInfo, Verdict, changedLines, countSixtySeven, formatFinding, isJudgeable, judgeSource, madeWorse, sanitizeOptions } from "./judge";
 import { randomBytes } from "node:crypto";
 import { isSupported } from "./languages";
 import { verdictScreenHtml } from "./screen";
@@ -34,8 +34,8 @@ export const recordedTerminations: Array<{ verdict: Verdict; screenShown: boolea
 export const recordedVerdictScreens: string[] = [];
 /** Documents whose 67 was already shown in message-only mode; cleared once the 67 is gone. */
 const verdictShown = new Set<string>();
-/** Errors and warnings of each document as last seen while it matched the file on disk. */
-const baselineDiagnostics = new Map<string, DiagnosticInfo[]>();
+/** Content of untitled documents when they were opened (an extension may create them with content). */
+const untitledBaseline = new Map<string, string>();
 
 function log(message: string): void {
   output?.appendLine(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
@@ -108,17 +108,8 @@ function judgeText(text: string, doc: vscode.TextDocument, diagnostics: Diagnost
   });
 }
 
-/** Remembers the diagnostics of a document while it matches the file on disk, as the baseline for "made it worse". */
-function captureBaseline(doc: vscode.TextDocument): void {
-  if (!doc.isDirty) baselineDiagnostics.set(doc.uri.toString(), collectDiagnostics(doc));
-}
-
-function onDiagnosticsChanged(e: vscode.DiagnosticChangeEvent): void {
-  for (const uri of e.uris) {
-    const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
-    if (doc) captureBaseline(doc);
-  }
-  scheduleStatusUpdate();
+function onOpen(doc: vscode.TextDocument): void {
+  if (doc.uri.scheme === "untitled") untitledBaseline.set(doc.uri.toString(), doc.getText());
 }
 
 function summary(verdict: Verdict, limit = 8): string {
@@ -165,7 +156,12 @@ async function terminate(verdict: Verdict): Promise<void> {
       return;
     }
     await discardAllChanges();
-    await showScreen(verdict, { terminating: true, seconds: readConfig().countdownSeconds });
+    try {
+      await showScreen(verdict, { terminating: true, seconds: readConfig().countdownSeconds });
+    } catch (err) {
+      // The changes are already discarded: quit anyway, the verdict is in the log.
+      log(`could not show the verdict screen: ${String(err)}`);
+    }
     if (effectiveAction(readConfig()) === "messageOnly") return; // Disarmed during the countdown.
     const action = effectiveAction(readConfig());
     await vscode.commands.executeCommand(action === "closeWindow" ? "workbench.action.closeWindow" : "workbench.action.quit");
@@ -217,7 +213,7 @@ async function showVerdictOnly(verdict: Verdict, doc?: vscode.TextDocument): Pro
  *   content cannot be known (read error, e.g. a broken remote connection). Callers must then do nothing.
  */
 async function contentsOnDisk(uri: vscode.Uri): Promise<string | undefined> {
-  if (uri.scheme === "untitled") return "";
+  if (uri.scheme === "untitled") return untitledBaseline.get(uri.toString()) ?? "";
   let bytes: Uint8Array;
   try {
     bytes = await vscode.workspace.fs.readFile(uri);
@@ -252,8 +248,11 @@ function onWillSave(e: vscode.TextDocumentWillSaveEvent): void {
       const disk = await contentsOnDisk(doc.uri);
       // Could not read the file safely: let this save through instead of risking a broken file.
       if (disk === undefined) return [];
-      // Unknown baseline: assume the current errors existed before, so they cannot count as "made it worse".
-      const before = { text: disk, verdict: judgeText(disk, doc, baselineDiagnostics.get(key) ?? collectDiagnostics(doc)) };
+      // Errors on lines the user did not touch were already there (also when a language server reports them late,
+      // e.g. while still indexing): they count for both versions. Errors on added or edited lines are new.
+      const changed = changedLines(disk, text);
+      const current = collectDiagnostics(doc);
+      const before = { text: disk, verdict: judgeText(disk, doc, current.filter((d) => !changed.has(d.line))) };
       if (!madeWorse(before, { text, verdict })) {
         log("not worse than the version on disk, saving");
         return [];
@@ -275,7 +274,6 @@ async function onDidSave(doc: vscode.TextDocument): Promise<void> {
   const key = doc.uri.toString();
   const pending = pendingTermination.get(key);
   pendingTermination.delete(key);
-  captureBaseline(doc);
   const fresh = pending !== undefined && Date.now() - pending.since < PENDING_TIMEOUT_MS;
   log(`did save ${vscode.workspace.asRelativePath(doc.uri)} (pending termination: ${fresh})`);
   if (!fresh) return;
@@ -401,18 +399,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidSaveTextDocument((doc) => void onDidSave(doc)),
     vscode.window.onDidChangeActiveTextEditor(scheduleStatusUpdate),
     vscode.workspace.onDidChangeTextDocument(onDidChange),
-    vscode.languages.onDidChangeDiagnostics(onDiagnosticsChanged),
-    vscode.workspace.onDidOpenTextDocument(captureBaseline),
+    vscode.languages.onDidChangeDiagnostics(scheduleStatusUpdate),
+    vscode.workspace.onDidOpenTextDocument(onOpen),
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      baselineDiagnostics.delete(doc.uri.toString());
+      untitledBaseline.delete(doc.uri.toString());
       verdictShown.delete(doc.uri.toString());
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("codeJudge")) scheduleStatusUpdate();
     }),
   );
-  // Documents opened before activation: their diagnostics so far are the baseline.
-  for (const doc of vscode.workspace.textDocuments) captureBaseline(doc);
+  for (const doc of vscode.workspace.textDocuments) onOpen(doc);
   updateStatus();
 }
 

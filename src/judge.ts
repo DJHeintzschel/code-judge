@@ -333,3 +333,25 @@ export function madeWorse(before: JudgedText, after: JudgedText): boolean {
   if (!verdict || verdict.score < verdict.maxScore) return false;
   return before.verdict === undefined || verdict.score > before.verdict.score;
 }
+
+/**
+ * Finds the lines a change added or edited.
+ *
+ * A line of `after` counts as changed if its exact text is not left over in `before` (compared as a multiset, so
+ * moved and shifted lines are not changed). Used to tell new errors from errors that were already there.
+ *
+ * @param before - The previous version, e.g. the file on disk.
+ * @param after - The changed version.
+ * @returns Zero-based line numbers in `after`.
+ */
+export function changedLines(before: string, after: string): Set<number> {
+  const left = new Map<string, number>();
+  for (const line of before.split("\n")) left.set(line, (left.get(line) ?? 0) + 1);
+  const changed = new Set<number>();
+  after.split("\n").forEach((line, i) => {
+    const count = left.get(line) ?? 0;
+    if (count > 0) left.set(line, count - 1);
+    else changed.add(i);
+  });
+  return changed;
+}

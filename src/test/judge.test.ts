@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MAX_SOURCE_LENGTH, isJudgeable, judgeSource, madeWorse, sanitizeOptions } from "../judge";
+import { MAX_SOURCE_LENGTH, changedLines, isJudgeable, judgeSource, madeWorse, sanitizeOptions } from "../judge";
 
 const SAMPLES: Array<[string, string]> = [
   ["hello.rs", "rust"],
@@ -128,4 +128,12 @@ test("madeWorse: only a new 67 or a higher score over the limit counts", () => {
   assert.equal(madeWorse(v("x = 1\n"), v("# TODO a\n# TODO b\nx = 1\n")), true, "making a clean file ass");
   assert.equal(madeWorse(v("x = 1\n"), v("# TODO a\nx = 1\n")), false, "worse, but below the limit");
   assert.equal(madeWorse({ text: "" }, v("# TODO a\n# TODO b\n")), true, "new file that is ass");
+});
+
+test("changedLines finds added and edited lines, not moved ones", () => {
+  assert.deepEqual([...changedLines("a\nb\nc\n", "a\nb\nc\n")], []);
+  assert.deepEqual([...changedLines("a\nb\nc\n", "x\na\nb\nc\n")], [0], "inserted line at the top shifts the rest");
+  assert.deepEqual([...changedLines("a\nb\nc\n", "a\nB\nc\n")], [1]);
+  assert.deepEqual([...changedLines("a\nb\n", "b\na\n")], [], "swapped lines are not changed");
+  assert.deepEqual([...changedLines("a\n", "a\na\n")], [1], "a duplicated line is new");
 });

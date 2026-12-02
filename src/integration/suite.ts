@@ -275,6 +275,55 @@ export async function run(): Promise<void> {
     console.log(`RESULT notebook cell: skipped (${String(err).slice(0, 80)})`);
   }
 
+  // Errors from a language server: old ones (also when reported late) do not count as "worse", new ones do.
+  await judgeConfig.update("instantSixtySeven", false, global);
+  recorded.length = 0;
+  const tsFile = path.join(dir, "errors.ts");
+  const fourErrors = 'export {};\nconst a: number = "x";\nconst b: number = "x";\nconst c: number = "x";\nconst d: number = "x";\n';
+  fs.writeFileSync(tsFile, fourErrors);
+  const tsDoc = await vscode.workspace.openTextDocument(tsFile);
+  await vscode.window.showTextDocument(tsDoc);
+  const errorCount = () => vscode.languages.getDiagnostics(tsDoc.uri).filter((x) => x.severity === vscode.DiagnosticSeverity.Error).length;
+  const tsReady = await waitFor(() => errorCount() === 4, 30000);
+  if (!tsReady) {
+    console.log("RESULT TypeScript errors: skipped (no TypeScript diagnostics in the test VS Code)");
+  } else {
+    await typeInto(tsDoc, "// harmless comment\n");
+    await sleep(1500);
+    await vscode.window.showTextDocument(tsDoc);
+    await vscode.commands.executeCommand("workbench.action.files.save");
+    await sleep(800);
+    const oldOk = recorded.length === 0 && fs.readFileSync(tsFile, "utf8").startsWith("// harmless");
+    console.log(`RESULT file with 4 old errors (${errorCount()} reported): harmless edit saved ${oldOk}`);
+    assert.ok(oldOk, "a harmless edit to a file with old errors was punished");
+    await typeInto(tsDoc, 'const e: number = "x";\n');
+    await waitFor(() => errorCount() === 5, 15000);
+    await vscode.window.showTextDocument(tsDoc);
+    await vscode.commands.executeCommand("workbench.action.files.save");
+    const newErr = await waitFor(() => recorded.length > 0, 3000);
+    const diskClean = !fs.readFileSync(tsFile, "utf8").includes("const e");
+    console.log(`RESULT file with 4 old errors: a 5th error terminated ${newErr}, not saved ${diskClean}`);
+    assert.ok(newErr && diskClean, "a new error in a file over the limit was not punished");
+    if (tsDoc.isDirty) await revert(tsDoc);
+  }
+  // Typing before the language server has reported the old errors (still indexing): they are still old errors.
+  recorded.length = 0;
+  const lateFile = path.join(dir, "late.ts");
+  fs.writeFileSync(lateFile, fourErrors);
+  const lateDoc = await vscode.workspace.openTextDocument(lateFile);
+  await typeInto(lateDoc, "// typed right away\n");
+  const lateErrors = () => vscode.languages.getDiagnostics(lateDoc.uri).filter((x) => x.severity === vscode.DiagnosticSeverity.Error).length;
+  if (await waitFor(() => lateErrors() === 4, 30000)) {
+    await vscode.window.showTextDocument(lateDoc);
+    await vscode.commands.executeCommand("workbench.action.files.save");
+    await sleep(800);
+    const lateOk = recorded.length === 0 && fs.readFileSync(lateFile, "utf8").startsWith("// typed right away");
+    console.log(`RESULT errors reported after typing started: harmless edit saved ${lateOk}`);
+    assert.ok(lateOk, "old errors reported late were punished as new");
+  }
+  if (lateDoc.isDirty) await revert(lateDoc);
+  await judgeConfig.update("instantSixtySeven", undefined, global);
+
   // Huge (generated) files are not judged at all.
   recorded.length = 0;
   const bigFile = path.join(dir, "bundle.js");

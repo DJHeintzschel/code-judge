@@ -6,7 +6,7 @@
  * the browser and terminates the editor process that started it.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -247,14 +247,24 @@ async function discardUnsavedChanges(): Promise<number> {
 
 function openScreen(verdict: Verdict, terminatingSession: boolean): string | undefined {
   if (!settings.openScreen) return undefined;
-  const file = join(tmpdir(), `code-judge-${Date.now()}.html`);
-  writeFileSync(
-    file,
-    verdictScreenHtml(verdict, { terminating: terminatingSession, seconds: settings.countdownSeconds, nonce: randomBytes(16).toString("base64") }),
-  );
+  let file: string;
+  try {
+    // A fresh private directory (mode 700, random name) and an exclusive create: on Linux /tmp is shared, and a
+    // predictable file name there could be pre-created by another user as a link to one of your files.
+    file = join(mkdtempSync(join(tmpdir(), "code-judge-")), "verdict.html");
+    writeFileSync(
+      file,
+      verdictScreenHtml(verdict, { terminating: terminatingSession, seconds: settings.countdownSeconds, nonce: randomBytes(16).toString("base64") }),
+      { flag: "wx", mode: 0o600 },
+    );
+  } catch (err) {
+    log(`could not write the screen: ${String(err)}`);
+    return undefined;
+  }
   if (DRY_RUN) return file;
+  // No shell anywhere: `cmd /c start` would interpret characters like & in the path.
   const opener: [string, string[]] =
-    process.platform === "darwin" ? ["open", [file]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", file]] : ["xdg-open", [file]];
+    process.platform === "darwin" ? ["open", [file]] : process.platform === "win32" ? ["explorer.exe", [file]] : ["xdg-open", [file]];
   try {
     const child = spawn(opener[0], opener[1], { detached: true, stdio: "ignore" });
     child.on("error", (err) => log(`could not open the screen: ${String(err)}`));

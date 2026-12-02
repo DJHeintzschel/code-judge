@@ -12,20 +12,17 @@ use zed_extension_api::{self as zed, settings::LspSettings, LanguageServerId, Re
 const SERVER_JS: &str = include_str!("../server/code-judge-server.js");
 const SERVER_FILE: &str = "code-judge-server.js";
 
-struct CodeJudge {
-    server_written: bool,
-}
+struct CodeJudge;
 
 impl CodeJudge {
-    /// Writes the embedded server next to the extension (only if it changed) and returns its absolute path.
+    /// Writes the embedded server next to the extension (if it is missing or outdated) and returns its absolute path.
+    ///
+    /// Checked on every server start, so a deleted or damaged file is simply written again.
     fn server_path(&mut self) -> Result<String> {
-        if !self.server_written {
-            let current = fs::read_to_string(SERVER_FILE).unwrap_or_default();
-            if current != SERVER_JS {
-                fs::write(SERVER_FILE, SERVER_JS)
-                    .map_err(|err| format!("failed to write the Code Judge server: {err}"))?;
-            }
-            self.server_written = true;
+        let current = fs::read_to_string(SERVER_FILE).unwrap_or_default();
+        if current != SERVER_JS {
+            fs::write(SERVER_FILE, SERVER_JS)
+                .map_err(|err| format!("failed to write the Code Judge server: {err}"))?;
         }
         let dir = std::env::current_dir().map_err(|err| format!("no work directory: {err}"))?;
         Ok(dir.join(SERVER_FILE).to_string_lossy().into_owned())
@@ -34,7 +31,7 @@ impl CodeJudge {
 
 impl zed::Extension for CodeJudge {
     fn new() -> Self {
-        Self { server_written: false }
+        Self
     }
 
     fn language_server_command(

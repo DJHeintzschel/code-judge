@@ -21,6 +21,12 @@ Safety release: nothing should go wrong beyond what Code Judge is supposed to do
 - Fixed: errors from language extensions that existed before VS Code started were not known, so any save of such a file counted as "worse".
 - Fixed (Zed): the editor process is looked up and verified right before terminating, so a pid reused by another program after Zed quit is never killed.
 - Fixed (Zed): changes from outside (git pull) while a buffer is unsaved are now tracked for restoring.
+- Fixed: errors that a language server reports late (e.g. still indexing when you start typing) counted as new errors. Now an error only counts as new if it is on a line you added or changed.
+- Fixed: if the verdict screen could not be opened, the changes were discarded but VS Code stayed open.
+- Fixed: an untitled document that an extension created with content (e.g. from an AI chat) counted all its content as typed.
+- Fixed (Zed, security): the verdict page was written to a predictable file name in the temp folder. On Linux, where `/tmp` is shared, another user could have pointed that name at one of your files. It is now written to a fresh private folder.
+- Fixed (Zed, security): on Windows the browser was opened through `cmd`, which interprets characters like `&` in the path. It is now opened without a shell.
+- Fixed (Zed): if the server file in the extension's work folder was deleted, the server could not start again until Zed was restarted.
 - Changed: only files, unsaved new files and remote files are judged; notebook cells, chat code blocks and diff views are not.
 - Changed: files over 500 KB are not judged (they took several hundred milliseconds per check and are generated code anyway).
 - Changed: invalid settings (wrong types, `maxScore` of 0, ...) fall back to defaults instead of breaking the judge.

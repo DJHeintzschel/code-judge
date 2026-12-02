@@ -24,6 +24,7 @@ After a change: run `npm run build:zed` again, then click **Rebuild** next to th
 - Changes that come from disk (git checkout, npm install) never terminate anything, and files over 500 KB are not judged.
 - **Restoring after a save** writes back the exact bytes that were on disk before, so other encodings and changes from a `git pull` in between are kept.
 - **Terminating Zed:** the server only ever kills a process whose executable is Zed (`zed`, `zed-editor`, `zeditor`). If it cannot find one, it shows a message and does nothing.
+- **Zed is terminated as a whole**, not just one window: a language server cannot close a single window. Unsaved changes in *other* Zed windows are not discarded by Code Judge; whether they come back after the restart depends on Zed's own session restore.
 - **Auto save:** Zed does not tell language servers why a file is saved. With Zed's `"autosave"` turned on, every auto save of ass code counts like a manual save.
 
 Unlike VS Code, errors and warnings from other language servers (rust-analyzer, ...) are not counted: a language server cannot see the diagnostics of other servers.
