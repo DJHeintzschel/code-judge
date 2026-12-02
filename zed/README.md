@@ -19,7 +19,7 @@ After a change: run `npm run build:zed` again, then click **Rebuild** next to th
 
 - **While typing:** findings show up as diagnostics (squiggles, problems panel). If the file is ass, the first line says `THIS CODE IS ASS (score ...)`.
 - Only making things worse counts: a *new* `67`, or a save that pushes the score to the limit or higher than the version on disk. Files that are already ass can still be edited and improved.
-- **67 typed:** after one second without typing, unsaved changes in all open files are discarded, the big **THIS CODE IS ASS** page opens in the browser, and Zed is terminated after the countdown.
+- **67 typed** (or a variant: `0x43`, `6 7`, `six seven`, `sechs sieben`): after one second without typing, unsaved changes in all open files are discarded, the big **THIS CODE IS ASS** page opens in the browser, and Zed is terminated after the countdown.
 - **Saving ass code:** Zed has no way for a language server to intercept a save (`willSaveWaitUntil` is not supported, checked with Zed 1.30). So Zed writes the file, and Code Judge immediately writes the previous content back. Then the same as above.
 - Changes that come from disk (git checkout, npm install) never terminate anything, and files over 500 KB are not judged.
 - **Restoring after a save** writes back the exact bytes that were on disk before, so other encodings and changes from a `git pull` in between are kept.

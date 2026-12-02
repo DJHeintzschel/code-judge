@@ -324,6 +324,17 @@ export async function run(): Promise<void> {
   if (lateDoc.isDirty) await revert(lateDoc);
   await judgeConfig.update("instantSixtySeven", undefined, global);
 
+  // 67 variants: typing "six seven" ends the session like 67 does.
+  recorded.length = 0;
+  const variantFile = path.join(dir, "variant.js");
+  fs.writeFileSync(variantFile, "const a = 1;\n");
+  const variantDoc = await vscode.workspace.openTextDocument(variantFile);
+  await typeInto(variantDoc, "// six seven\n");
+  const variantHit = await waitFor(() => recorded.length > 0, 3000);
+  console.log(`RESULT typing "six seven": terminated ${variantHit}`);
+  assert.ok(variantHit, "a typed 67 variant did not terminate");
+  await revert(variantDoc);
+
   // Huge (generated) files are not judged at all.
   recorded.length = 0;
   const bigFile = path.join(dir, "bundle.js");

@@ -43,7 +43,20 @@ export interface Finding {
   /** Zero-based line number. */
   line: number;
   message: string;
+  /** Zero-based column of the match, for findings that point at a specific text (the 67 rule). */
+  column?: number;
+  /** Length of the match. */
+  length?: number;
 }
+
+/**
+ * Every way to write 67: the digits anywhere (also in 1967 or 0x67), hexadecimal 0x43, "6 7", and "six seven" or
+ * "sechs sieben" with any or no separator (SixSeven, SIX_SEVEN, six-seven).
+ *
+ * The variants have boundaries so that ordinary code does not match: 0x431, [5, 6, 7], 16 7, 1.6 7 and
+ * "sixteen seven" are not 67.
+ */
+const SIXTY_SEVEN_SOURCE = String.raw`67|(?<![\w])0x43(?![0-9a-f])|(?<![\w.])6[ \t]+7(?![\w.])|(?<![a-z])(?:six|sechs)[ \t_-]*(?:seven|sieben)(?![a-z])`;
 
 /** An error or warning reported by a language extension, decoupled from the VS Code API. */
 export interface DiagnosticInfo {
@@ -152,8 +165,12 @@ function indentColumns(ws: string): number {
 }
 
 function checkSixtySeven(rawLines: string[], findings: Finding[]): void {
+  const re = new RegExp(SIXTY_SEVEN_SOURCE, "i");
   rawLines.forEach((line, i) => {
-    if (line.includes("67")) findings.push({ rule: "sixty-seven", line: i, message: '"67" found. Instant ass.' });
+    const m = re.exec(line);
+    if (!m) return;
+    const what = m[0] === "67" ? '"67" found' : `"${m[0]}" found, which is 67`;
+    findings.push({ rule: "sixty-seven", line: i, column: m.index, length: m[0].length, message: `${what}. Instant ass.` });
   });
 }
 
@@ -301,13 +318,13 @@ export function formatFinding(finding: Finding): string {
 }
 
 /**
- * Counts the occurrences of "67" in a text.
+ * Counts the occurrences of 67 in a text, in all its variants (see `SIXTY_SEVEN_SOURCE`).
  *
  * @param text - Any text.
  * @returns The number of non-overlapping occurrences.
  */
 export function countSixtySeven(text: string): number {
-  return text.split("67").length - 1;
+  return text.match(new RegExp(SIXTY_SEVEN_SOURCE, "gi"))?.length ?? 0;
 }
 
 /** A version of a file and its verdict. */

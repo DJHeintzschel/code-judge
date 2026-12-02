@@ -137,3 +137,36 @@ test("changedLines finds added and edited lines, not moved ones", () => {
   assert.deepEqual([...changedLines("a\nb\n", "b\na\n")], [], "swapped lines are not changed");
   assert.deepEqual([...changedLines("a\n", "a\na\n")], [1], "a duplicated line is new");
 });
+
+test("67 variants: hex, spaced, written out in English and German", () => {
+  // [line, the part that must be marked]
+  const variants: Array<[string, string]> = [
+    ["x = 0x43", "0x43"],
+    ["0X43;", "0X43"],
+    ["6 7", "6 7"],
+    ["a = 6  7", "6  7"],
+    ["six seven", "six seven"],
+    ['name = "SixSeven"', "SixSeven"],
+    ["SIX_SEVEN = 1", "SIX_SEVEN"],
+    ["six-seven", "six-seven"],
+    ["max_six_seven = 2", "six_seven"],
+    ["sechs sieben", "sechs sieben"],
+    ["SechsSieben()", "SechsSieben"],
+  ];
+  for (const [line, marked] of variants) {
+    const verdict = judgeSource(`x = 1\n${line}\n`, "python");
+    assert.equal(verdict.fatal, true, `${line} is not detected`);
+    const f = verdict.findings[0];
+    assert.equal(f.line, 1);
+    assert.equal(line.slice(f.column, (f.column ?? 0) + (f.length ?? 0)), marked, line);
+  }
+  const notVariants = ["0x431", "0x43a", "[5, 6, 7]", "16 7", "6 72", "1.6 7", "x6 7", "sixteen seven", "six sevens", "sechs siebzig", "seven six", "6\n7"];
+  for (const t of notVariants) assert.equal(judgeSource(`${t}\n`, "python").fatal, false, `${JSON.stringify(t)} must not count as 67`);
+});
+
+test("67 variants count as a new 67 for madeWorse", () => {
+  const v = (text: string) => ({ text, verdict: judgeSource(text, "python") });
+  assert.equal(madeWorse(v("x = 1\n"), v("x = 0x43\n")), true);
+  assert.equal(madeWorse(v("name = 'six seven'\n"), v("name = 'six seven'\ny = 2\n")), false, "an old variant does not block editing");
+  assert.equal(madeWorse(v("year = 1967\n"), v("year = 1967\nmood = 'sechs sieben'\n")), true, "a variant next to an old 67 is new");
+});

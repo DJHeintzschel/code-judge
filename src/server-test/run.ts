@@ -358,6 +358,19 @@ async function main(): Promise<void> {
     c.dispose();
   });
 
+  await scenario("67 variant typed: diagnostic points at it, session terminated", async () => {
+    const c = new Client();
+    await c.init();
+    const uri = await c.open(join(dir, "s.rs"), "rust", clean);
+    await c.change(uri, clean + "let mood = \"SixSeven\";\n");
+    assert.ok(await c.waitFor(() => c.terminated.length > 0), "a typed variant did not terminate");
+    const diag = (c.diagnostics.get(uri) ?? []) as unknown as Array<{ code: string; range: { start: { character: number }; end: { character: number } } }>;
+    const hit = diag.find((d) => d.code === "sixty-seven");
+    assert.ok(hit, "no diagnostic for the variant");
+    assert.deepEqual([hit.range.start.character, hit.range.end.character], [12, 20], "the diagnostic does not cover SixSeven");
+    c.dispose();
+  });
+
   for (const [name, ok, err] of results) console.log(`${ok ? "PASS" : "FAIL"} ${name}${err ? `\n     ${err}` : ""}`);
   const failed = results.filter((r) => !r[1]).length;
   console.log(`${results.length - failed}/${results.length} passed`);

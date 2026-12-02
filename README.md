@@ -4,7 +4,7 @@
 
 An editor extension for **VS Code** and **Zed** that judges your code while you write it. If the code is ass, it throws away your unsaved changes, shows you a giant red verdict and closes the editor.
 
-And if you type `67` anywhere, it is ass. Immediately.
+And if you type `67` anywhere, it is ass. Immediately. (`six seven`, `sechs sieben`, `6 7` and `0x43` too.)
 
 ![The verdict screen: THIS CODE IS ASS, session terminated, with score and reasons](docs/verdict-screen.png)
 
@@ -72,7 +72,7 @@ More details, all Zed settings and how it works under the hood: [`zed/README.md`
 
 ## When is code ass?
 
-1. **`67` anywhere in the file** means instant ass: in code, in strings, in comments, in `1967` or `0x67`.
+1. **`67` anywhere in the file** means instant ass: in code, in strings, in comments, in `1967` or `0x67`. Its variants count too: `0x43` (67 in hex), `6 7`, `six seven` and `sechs sieben`, also as `SixSeven`, `SIX_SEVEN` or `six-seven`. Lookalikes like `0x431`, `[5, 6, 7]` or `sixteen seven` do not.
 2. Otherwise penalty points are added up. From `maxScore` points (default 10) on, the code is ass:
 
 | Rule | Points | Max |

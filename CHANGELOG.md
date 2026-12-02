@@ -2,8 +2,9 @@
 
 ## 0.1.1
 
-Safety release: nothing should go wrong beyond what Code Judge is supposed to do.
+Safety release: nothing should go wrong beyond what Code Judge is supposed to do. And more 67.
 
+- Added: 67 variants. `0x43` (67 in hex), `6 7`, `six seven` and `sechs sieben` (also `SixSeven`, `SIX_SEVEN`, `six-seven`) count like `67`. Lookalikes such as `0x431`, `[5, 6, 7]`, `16 7` or `sixteen seven` do not.
 - Changed: only making the code **worse** is punished: a new `67`, or a save that reaches the score limit and is higher than the version on disk. Before, a file that already contained a `67` (or was already over the limit) could never be saved again, and with an old `67` every keystroke ended the session.
 - Fixed: a CSS comment like `/* a::a::a:: ... */` made the judge hang (exponential regex backtracking), which would have frozen the editor. Comment lines over 300 characters are no longer checked for commented-out code.
 - Fixed: discarding an ass save in VS Code damaged non-ASCII characters in files that are not UTF-8 (e.g. Latin-1). Files are now read in the encoding VS Code uses for them.

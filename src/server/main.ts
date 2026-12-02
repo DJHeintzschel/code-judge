@@ -180,8 +180,8 @@ function publishDiagnostics(doc: TextDocument): void {
     const lines = doc.getText().split("\n");
     for (const f of verdict.findings) {
       const text = lines[f.line] ?? "";
-      const col = f.rule === "sixty-seven" ? Math.max(0, text.indexOf("67")) : text.length - text.trimStart().length;
-      const end = f.rule === "sixty-seven" ? col + 2 : text.replace(/\r$/, "").length;
+      const col = f.column ?? text.length - text.trimStart().length;
+      const end = f.length !== undefined ? col + f.length : text.replace(/\r$/, "").length;
       diagnostics.push({
         range: { start: { line: f.line, character: col }, end: { line: f.line, character: Math.max(end, col) } },
         severity: severityOf(f),
