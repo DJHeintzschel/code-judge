@@ -109,3 +109,40 @@ test("config and markup files do not need comments", () => {
   const yaml = Array.from({ length: 80 }, (_, i) => `key${i}: value`).join("\n");
   assert.ok(!judgeSource(yaml, "yaml").findings.some((f) => f.rule === "no-comments"));
 });
+
+test("no input makes the judge slow (catastrophic regex backtracking)", () => {
+  // These inputs once took exponential time in the CSS pattern for commented-out code.
+  const pieces = ["a::", "a:", "a ", "((", "'", '"', "\\", "/*", "{-", "#=", "--", "x=", "a.b", "a_b ", "[", "`", "a,", "->", "a'b ", "<a ", "a-"];
+  const wraps: Array<[string, string]> = [["", ""], ["// ", ""], ["# ", ""], ["-- ", ""], ["/* ", " */"], ["<!-- ", " -->"], ["(* ", " *)"], ["x = ", ""]];
+  for (const group of languageGroups()) {
+    for (const p of pieces) {
+      for (const [a, b] of wraps) {
+        const start = Date.now();
+        judgeSource(a + p.repeat(150) + b, group.ids[0]);
+        const ms = Date.now() - start;
+        assert.ok(ms < 250, `${group.ids[0]} ${JSON.stringify(a + p + p + b)} took ${ms} ms`);
+      }
+    }
+  }
+});
+
+test("random input never crashes the judge and keeps the blanked code aligned", () => {
+  // Deterministic pseudo random generator, so a failure can be reproduced.
+  let seed = 67;
+  const rand = (n: number) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed % n;
+  };
+  const alphabet = ["a", "Z", "0", "7", " ", "\t", "\n", "\r\n", "'", '"', "`", "\\", "/", "*", "#", "-", "{", "}", "(", ")", "[", "]", "<", ">", "!", "=", ";", ":", "%", "|", "$", "@", "r", "ä", "😀", "--[[", "]]", "/*", "*/", "{-", "-}", "(*", "*)", "<!--", "-->", '"""', "'''", "=begin", "#=", "=#"];
+  for (const id of supportedLanguageIds()) {
+    for (let k = 0; k < 15; k++) {
+      let src = "";
+      const len = 20 + rand(400);
+      for (let i = 0; i < len; i++) src += alphabet[rand(alphabet.length)];
+      const { code } = lex(src, id);
+      assert.equal(code.length, src.length, `${id}: length changed for ${JSON.stringify(src)}`);
+      assert.equal(code.split("\n").length, src.split("\n").length, `${id}: lines changed for ${JSON.stringify(src)}`);
+      judgeSource(src, id);
+    }
+  }
+});

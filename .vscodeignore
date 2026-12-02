@@ -13,3 +13,4 @@ out/server-test/**
 **/*.map
 tsconfig.json
 .gitignore
+.zed/**

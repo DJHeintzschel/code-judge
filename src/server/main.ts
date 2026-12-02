@@ -25,7 +25,7 @@ import {
   createConnection,
 } from "vscode-languageserver/node";
 import { TextDocument } from "vscode-languageserver-textdocument";
-import { Finding, RULES, Verdict, judgeSource } from "../judge";
+import { Finding, RULES, Verdict, countSixtySeven, isJudgeable, judgeSource, madeWorse, sanitizeOptions } from "../judge";
 import { verdictScreenHtml } from "../screen";
 import { resolveLanguage } from "./languageMap";
 
@@ -73,10 +73,13 @@ let settings: Settings = { ...DEFAULTS };
 let clientSupportsApplyEdit = false;
 let terminating = false;
 
-/** Last content known to be on disk and not ass. Used to undo a save the client did not let us intercept. */
-const lastGoodDisk = new Map<string, string>();
+/** The exact bytes on disk before the latest save. Used to undo a save the client did not let us intercept. */
+const lastDisk = new Map<string, Buffer>();
 /** Verdicts of documents whose save was turned into a no-op by willSaveWaitUntil. */
-const pendingTermination = new Map<string, Verdict>();
+const pendingTermination = new Map<string, { verdict: Verdict; since: number }>();
+const PENDING_TIMEOUT_MS = 10_000;
+/** Documents whose 67 was already shown in message-only mode; cleared once the 67 is gone. */
+const verdictShown = new Set<string>();
 const lastSaveReason = new Map<string, TextDocumentSaveReason>();
 const typingTimers = new Map<string, NodeJS.Timeout>();
 const diagnosticTimers = new Map<string, NodeJS.Timeout>();
@@ -110,20 +113,51 @@ function filePath(uri: string): string | undefined {
   return uri.startsWith("file:") ? fileURLToPath(uri) : undefined;
 }
 
-function readDisk(uri: string): string | undefined {
+function readDiskBytes(uri: string): Buffer | undefined {
   const p = filePath(uri);
   if (!p) return undefined;
   try {
-    return readFileSync(p, "utf8");
+    return readFileSync(p);
   } catch {
     return undefined;
   }
 }
 
+/** Decodes a file only if it is valid UTF-8; other encodings would be damaged by a round trip. */
+function decodeUtf8(bytes: Buffer): string | undefined {
+  const text = bytes.toString("utf8");
+  return Buffer.from(text, "utf8").equals(bytes) ? text : undefined;
+}
+
+/** Validates the initialization options; wrong types or values fall back to the defaults. */
+function sanitizeSettings(raw: unknown): Settings {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const bool = (key: keyof Settings) => (typeof o[key] === "boolean" ? (o[key] as boolean) : (DEFAULTS[key] as boolean));
+  const countdown = o.countdownSeconds;
+  return {
+    ...DEFAULTS,
+    ...sanitizeOptions(o),
+    enabled: bool("enabled"),
+    action: o.action === "messageOnly" ? "messageOnly" : "quit",
+    instantSixtySeven: bool("instantSixtySeven"),
+    judgeOnSave: bool("judgeOnSave"),
+    openScreen: bool("openScreen"),
+    countdownSeconds: typeof countdown === "number" && Number.isFinite(countdown) ? Math.min(30, Math.max(0, countdown)) : DEFAULTS.countdownSeconds,
+    excludedLanguages: Array.isArray(o.excludedLanguages) ? o.excludedLanguages.filter((x): x is string => typeof x === "string") : [],
+    logFile: typeof o.logFile === "string" ? o.logFile : undefined,
+  };
+}
+
 function judge(doc: TextDocument): Verdict | undefined {
+  return judgeText(doc.getText(), doc);
+}
+
+/** Judges a version of a document (the buffer, or the file on disk). */
+function judgeText(text: string, doc: TextDocument): Verdict | undefined {
   const lang = resolveLanguage(doc.languageId, doc.uri);
   if (!lang || settings.excludedLanguages.includes(lang)) return undefined;
-  return judgeSource(doc.getText(), lang, {
+  if (!isJudgeable(text)) return undefined;
+  return judgeSource(text, lang, {
     maxScore: settings.maxScore,
     checkComments: settings.checkComments,
     maxLineLength: settings.maxLineLength,
@@ -193,7 +227,9 @@ async function discardUnsavedChanges(): Promise<number> {
   }
   let discarded = 0;
   for (const doc of documents.all()) {
-    const disk = readDisk(doc.uri);
+    const bytes = readDiskBytes(doc.uri);
+    const disk = bytes && decodeUtf8(bytes);
+    if (bytes && disk === undefined) log(`not discarding ${doc.uri}: the file is not UTF-8`);
     if (disk === undefined || disk === doc.getText()) continue;
     try {
       const result = await Promise.race([
@@ -220,27 +256,60 @@ function openScreen(verdict: Verdict, terminatingSession: boolean): string | und
   const opener: [string, string[]] =
     process.platform === "darwin" ? ["open", [file]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", file]] : ["xdg-open", [file]];
   try {
-    spawn(opener[0], opener[1], { detached: true, stdio: "ignore" }).unref();
+    const child = spawn(opener[0], opener[1], { detached: true, stdio: "ignore" });
+    child.on("error", (err) => log(`could not open the screen: ${String(err)}`));
+    child.unref();
   } catch (err) {
     log(`could not open the screen: ${String(err)}`);
   }
   return file;
 }
 
-/** Finds the editor process: the closest ancestor whose name contains "zed", else the direct parent. */
-function editorPid(): number {
-  if (process.platform === "win32") return process.ppid;
+/** Zed's executable: `zed` (macOS, Windows), `zed-editor` or `zeditor` (Linux packages). */
+const EDITOR_NAME = /(^|[\\/])(zed|zed-editor|zeditor)(\.exe)?$/i;
+
+/** Checks right now whether a process is Zed, so a pid that was reused by another program is never killed. */
+function isEditorProcess(pid: number): boolean {
+  if (pid <= 1 || pid === process.pid) return false;
+  try {
+    if (process.platform === "win32") {
+      const out = execFileSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8" });
+      return EDITOR_NAME.test(out.split(",")[0]?.replace(/"/g, "").trim() ?? "");
+    }
+    return EDITOR_NAME.test(execFileSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8" }).trim());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Finds the editor process: the closest ancestor whose executable is Zed.
+ *
+ * @returns The pid, or `undefined` if no ancestor is Zed. Nothing is ever killed on a guess.
+ */
+function editorPid(): number | undefined {
+  if (process.platform === "win32") {
+    try {
+      const out = execFileSync("tasklist", ["/FI", `PID eq ${process.ppid}`, "/FO", "CSV", "/NH"], { encoding: "utf8" });
+      const name = out.split(",")[0]?.replace(/"/g, "").trim() ?? "";
+      return EDITOR_NAME.test(name) ? process.ppid : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   let pid = process.ppid;
   for (let i = 0; i < 6 && pid > 1; i++) {
     try {
-      const [ppid, ...comm] = execFileSync("ps", ["-o", "ppid=,comm=", "-p", String(pid)], { encoding: "utf8" }).trim().split(/\s+/);
-      if (/zed/i.test(comm.join(" "))) return pid;
-      pid = Number(ppid);
+      const out = execFileSync("ps", ["-o", "ppid=,comm=", "-p", String(pid)], { encoding: "utf8" }).trim();
+      const match = /^(\d+)\s+(.*)$/.exec(out);
+      if (!match) break;
+      if (EDITOR_NAME.test(match[2].trim())) return pid;
+      pid = Number(match[1]);
     } catch {
       break;
     }
   }
-  return process.ppid;
+  return undefined;
 }
 
 async function terminate(verdict: Verdict, reason: string): Promise<void> {
@@ -250,20 +319,29 @@ async function terminate(verdict: Verdict, reason: string): Promise<void> {
   showError("THIS CODE IS ASS. Session terminated.");
   const discarded = await discardUnsavedChanges();
   const screen = openScreen(verdict, true);
-  const pid = editorPid();
   if (DRY_RUN) {
+    const pid = editorPid();
     fire(connection.sendNotification("codeJudge/terminated", { reason, score: verdict.score, fatal: verdict.fatal, discarded, screen, pid }));
     terminating = false;
     return;
   }
   // Give the editor time to persist the discarded buffers before it goes down.
   await new Promise((r) => setTimeout(r, Math.max(1, settings.countdownSeconds) * 1000));
+  // Looked up only now: Zed may have quit during the countdown and its pid may belong to another program.
+  const pid = editorPid();
+  if (pid === undefined || !isEditorProcess(pid)) {
+    log("Zed process not found, not terminating anything");
+    showError("THIS CODE IS ASS. Code Judge could not find the Zed process, so the session survives. This time.");
+    terminating = false;
+    return;
+  }
   log(`killing editor process ${pid}`);
   try {
     process.kill(pid, "SIGTERM");
     setTimeout(() => {
+      // Only if it is still Zed: after a clean exit the pid may already belong to another program.
+      if (!isEditorProcess(pid)) return;
       try {
-        process.kill(pid, 0);
         process.kill(pid, "SIGKILL");
       } catch {
         // Already gone.
@@ -275,13 +353,17 @@ async function terminate(verdict: Verdict, reason: string): Promise<void> {
   }
 }
 
-function showVerdictOnly(verdict: Verdict): void {
+/** Message-only mode: show the verdict without closing anything, at most once per document until it is fixed. */
+function showVerdictOnly(verdict: Verdict, uri: string): void {
+  if (verdictShown.has(uri)) return;
+  verdictShown.add(uri);
+  if (DRY_RUN) fire(connection.sendNotification("codeJudge/verdictShown", { uri, score: verdict.score }));
   showError(`THIS CODE IS ASS (score ${verdict.score}/${verdict.maxScore}). Session spared: Code Judge is in message-only mode.`);
   openScreen(verdict, false);
 }
 
 connection.onInitialize((params: InitializeParams): InitializeResult => {
-  settings = { ...DEFAULTS, ...((params.initializationOptions as Partial<Settings> | undefined) ?? {}) };
+  settings = sanitizeSettings(params.initializationOptions);
   clientSupportsApplyEdit = params.capabilities.workspace?.applyEdit === true;
   const sync = params.capabilities.textDocument?.synchronization;
   log(
@@ -298,20 +380,21 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
         save: { includeText: false },
       },
     },
-    serverInfo: { name: "code-judge", version: "0.1.0" },
+    serverInfo: { name: "code-judge", version: "0.1.1" },
   };
 });
 
 documents.onDidOpen((e) => {
-  const disk = readDisk(e.document.uri);
-  if (disk !== undefined) lastGoodDisk.set(e.document.uri, disk);
+  const bytes = readDiskBytes(e.document.uri);
+  if (bytes !== undefined) lastDisk.set(e.document.uri, bytes);
   log(`open ${e.document.uri} as ${e.document.languageId} -> ${resolveLanguage(e.document.languageId, e.document.uri) ?? "not judged"}`);
 });
 
 documents.onDidChangeContent((e) => {
   const doc = e.document;
   scheduleDiagnostics(doc);
-  if (terminating || !settings.instantSixtySeven || !terminates()) return;
+  if (terminating) return;
+  // Always runs, also with instantSixtySeven off: it keeps track of the file on disk for restoring after a save.
   clearTimeout(typingTimers.get(doc.uri));
   typingTimers.set(
     doc.uri,
@@ -319,14 +402,22 @@ documents.onDidChangeContent((e) => {
       typingTimers.delete(doc.uri);
       const current = documents.get(doc.uri);
       if (!current || terminating) return;
-      const disk = readDisk(current.uri);
-      // A buffer equal to the file on disk was not typed: it was opened or reloaded (git checkout, npm install).
-      if (disk !== undefined && disk === current.getText()) {
-        if (!judge(current)?.isAss) lastGoodDisk.set(current.uri, disk);
-        return;
-      }
       const verdict = judge(current);
-      if (verdict?.fatal) void terminate(verdict, "67 typed");
+      if (!verdict) return; // Not judged (language, size): nothing to track either.
+      // The latest disk state before any save, used to undo an ass save. Also picks up changes from outside
+      // (git pull) while the buffer is unsaved. If the file cannot be read, the last known state is kept.
+      const bytes = readDiskBytes(current.uri);
+      if (bytes !== undefined) lastDisk.set(current.uri, bytes);
+      const known = bytes ?? lastDisk.get(current.uri);
+      const disk = known?.toString("utf8") ?? "";
+      // Only a new 67 counts: a 67 that is already in the file on disk must not block editing the file.
+      const newSixtySeven = countSixtySeven(current.getText()) > countSixtySeven(disk);
+      if (!newSixtySeven) verdictShown.delete(current.uri);
+      // A buffer equal to the file on disk was not typed: it was opened or reloaded (git checkout, npm install).
+      if (known !== undefined && disk === current.getText()) return;
+      if (!newSixtySeven || !settings.instantSixtySeven) return;
+      if (terminates()) void terminate(verdict, "67 typed");
+      else showVerdictOnly(verdict, current.uri);
     }, TYPING_DELAY_MS),
   );
 });
@@ -334,7 +425,8 @@ documents.onDidChangeContent((e) => {
 documents.onDidClose((e) => {
   clearTimeout(typingTimers.get(e.document.uri));
   clearTimeout(diagnosticTimers.get(e.document.uri));
-  lastGoodDisk.delete(e.document.uri);
+  lastDisk.delete(e.document.uri);
+  verdictShown.delete(e.document.uri);
   fire(connection.sendDiagnostics({ uri: e.document.uri, diagnostics: [] }));
 });
 
@@ -344,12 +436,17 @@ documents.onWillSave((e) => {
 
 documents.onWillSaveWaitUntil((e) => {
   lastSaveReason.set(e.document.uri, e.reason);
+  pendingTermination.delete(e.document.uri);
   if (terminating || !settings.judgeOnSave || e.reason !== TextDocumentSaveReason.Manual) return [];
   const verdict = judge(e.document);
   log(`will save ${e.document.uri}: ${verdict ? `${verdict.score}/${verdict.maxScore}${verdict.isAss ? " ASS" : ""}` : "not judged"}`);
   if (!verdict?.isAss || !terminates()) return [];
-  pendingTermination.set(e.document.uri, verdict);
-  const disk = readDisk(e.document.uri) ?? "";
+  const bytes = readDiskBytes(e.document.uri);
+  const disk = bytes === undefined ? "" : decodeUtf8(bytes);
+  if (disk === undefined) return []; // Not UTF-8: restored after the save instead, byte for byte.
+  const text = e.document.getText();
+  if (!madeWorse({ text: disk, verdict: judgeText(disk, e.document) }, { text, verdict })) return [];
+  pendingTermination.set(e.document.uri, { verdict, since: Date.now() });
   return [TextEdit.replace(fullRange(e.document), disk)];
 });
 
@@ -358,25 +455,33 @@ documents.onDidSave((e) => {
   const reason = lastSaveReason.get(doc.uri);
   lastSaveReason.delete(doc.uri);
   const intercepted = pendingTermination.get(doc.uri);
-  if (intercepted) {
-    pendingTermination.delete(doc.uri);
-    void terminate(intercepted, "save (intercepted)");
+  pendingTermination.delete(doc.uri);
+  if (intercepted && Date.now() - intercepted.since < PENDING_TIMEOUT_MS) {
+    void terminate(intercepted.verdict, "save (intercepted)");
     return;
   }
   const verdict = judge(doc);
   log(`did save ${doc.uri}: ${verdict ? `${verdict.score}/${verdict.maxScore}${verdict.isAss ? " ASS" : ""}` : "not judged"}`);
   const autoSave = reason === TextDocumentSaveReason.AfterDelay || reason === TextDocumentSaveReason.FocusOut;
-  if (!verdict?.isAss || !settings.judgeOnSave || autoSave || terminating) {
-    if (!verdict?.isAss) lastGoodDisk.set(doc.uri, doc.getText());
+  // Compare with the bytes that were on disk before this save: only making the code worse is punished.
+  const previousText = lastDisk.get(doc.uri)?.toString("utf8") ?? "";
+  const text = doc.getText();
+  const worse = verdict !== undefined && madeWorse({ text: previousText, verdict: judgeText(previousText, doc) }, { text, verdict });
+  const newSixtySeven = countSixtySeven(text) > countSixtySeven(previousText);
+  const judged = verdict?.isAss === true && worse && settings.judgeOnSave && !terminating && (!autoSave || newSixtySeven);
+  if (!judged) {
+    const bytes = readDiskBytes(doc.uri);
+    if (bytes !== undefined) lastDisk.set(doc.uri, bytes);
+    if (!verdict?.isAss) verdictShown.delete(doc.uri);
     return;
   }
   if (!terminates()) {
-    showVerdictOnly(verdict);
+    showVerdictOnly(verdict, doc.uri);
     return;
   }
-  // The client saved without asking us first: put the previous file content back on disk.
+  // The client saved without asking us first: put the exact previous bytes back on disk.
   const p = filePath(doc.uri);
-  const previous = lastGoodDisk.get(doc.uri);
+  const previous = lastDisk.get(doc.uri);
   if (p && previous !== undefined) {
     try {
       writeFileSync(p, previous);

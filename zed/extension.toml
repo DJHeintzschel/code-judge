@@ -1,6 +1,6 @@
 id = "code-judge"
 name = "Code Judge"
-version = "0.1.0"
+version = "0.1.1"
 schema_version = 1
 authors = ["Daniel H."]
 description = "Judges your code. If it is ass, the session is terminated."

@@ -22,6 +22,11 @@ export async function run(): Promise<void> {
   const recorded = mod.recordedTerminations;
   void api;
 
+  // A run that failed half way can leave its temporary settings in the test profile: start from defaults.
+  for (const [section, key] of [["files", "encoding"], ["files", "autoSave"], ["files", "autoSaveDelay"], ["codeJudge", "instantSixtySeven"], ["codeJudge", "maxScore"], ["codeJudge", "action"]]) {
+    await vscode.workspace.getConfiguration(section).update(key, undefined, vscode.ConfigurationTarget.Global);
+  }
+
   const dir = vscode.workspace.workspaceFolders![0].uri.fsPath;
   const file = path.join(dir, "main.rs");
   const original = "/// Entry point.\nfn main() {\n    println!(\"hi\");\n}\n";
@@ -102,8 +107,182 @@ export async function run(): Promise<void> {
     console.log(`RESULT ${command}: terminated ${ok}, disk has 67: ${fs.readFileSync(file, "utf8").includes("67")}, dirty: ${doc.isDirty}`);
     if (doc.isDirty) {
       await vscode.window.showTextDocument(doc);
-      await vscode.window.showTextDocument(doc);
-  await vscode.commands.executeCommand("workbench.action.files.revert");
+      await vscode.commands.executeCommand("workbench.action.files.revert");
     }
   }
+
+  const judgeConfig = vscode.workspace.getConfiguration("codeJudge");
+  const filesConfig = vscode.workspace.getConfiguration("files");
+  const global = vscode.ConfigurationTarget.Global;
+  const typeInto = async (target: vscode.TextDocument, text: string) => {
+    const ed = await vscode.window.showTextDocument(target);
+    await ed.edit((b) => b.insert(new vscode.Position(0, 0), text));
+  };
+  const revert = async (target: vscode.TextDocument) => {
+    await vscode.window.showTextDocument(target);
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+  };
+
+  // A file in another encoding keeps its exact bytes when an ass save is turned into a no-op.
+  await filesConfig.update("encoding", "iso88591", global);
+  await judgeConfig.update("instantSixtySeven", false, global);
+  recorded.length = 0;
+  const latinFile = path.join(dir, "latin.c");
+  const latinBytes = Buffer.from("/* Gr\xfc\xdfe aus K\xf6ln */\nint x;\n", "latin1");
+  fs.writeFileSync(latinFile, latinBytes);
+  const latinDoc = await vscode.workspace.openTextDocument(latinFile);
+  console.log(`RESULT latin1 file decoded: ${latinDoc.getText().includes("Grüße")}`);
+  await typeInto(latinDoc, "// 67\n");
+  await vscode.window.showTextDocument(latinDoc);
+  await vscode.commands.executeCommand("workbench.action.files.save");
+  const latinTerminated = await waitFor(() => recorded.length > 0, 3000);
+  const latinSame = fs.readFileSync(latinFile).equals(latinBytes);
+  console.log(`RESULT latin1 save: terminated ${latinTerminated}, bytes unchanged ${latinSame}`);
+  assert.ok(latinTerminated && latinSame, "latin1 file was changed by the no-op save");
+  await filesConfig.update("encoding", undefined, global);
+
+  // Auto save: a 67 is never written, other bad code is (half-typed code is often briefly bad).
+  await filesConfig.update("autoSave", "afterDelay", global);
+  await filesConfig.update("autoSaveDelay", 300, global);
+  recorded.length = 0;
+  const autoFile = path.join(dir, "auto.ts");
+  fs.writeFileSync(autoFile, "const a = 1;\n");
+  const autoDoc = await vscode.workspace.openTextDocument(autoFile);
+  await typeInto(autoDoc, "// 67\n");
+  const autoTerminated = await waitFor(() => recorded.length > 0, 4000);
+  console.log(`RESULT auto save with 67: terminated ${autoTerminated}, disk has 67: ${fs.readFileSync(autoFile, "utf8").includes("67")}`);
+  assert.ok(autoTerminated, "auto save of a 67 did not terminate");
+  assert.ok(!fs.readFileSync(autoFile, "utf8").includes("67"), "auto save wrote the 67");
+  await revert(autoDoc);
+  await judgeConfig.update("maxScore", 1, global);
+  recorded.length = 0;
+  await typeInto(autoDoc, "// TODO later\n");
+  await sleep(2000);
+  console.log(`RESULT auto save of bad code without 67: terminated ${recorded.length > 0}, saved ${fs.readFileSync(autoFile, "utf8").includes("TODO")}`);
+  assert.equal(recorded.length, 0, "auto save of non-fatal code terminated");
+  await judgeConfig.update("maxScore", undefined, global);
+  await filesConfig.update("autoSave", undefined, global);
+  await filesConfig.update("autoSaveDelay", undefined, global);
+  await judgeConfig.update("instantSixtySeven", undefined, global);
+
+  // Safe mode: typing 67 shows the verdict once and never terminates.
+  await judgeConfig.update("action", "messageOnly", global);
+  recorded.length = 0;
+  mod.recordedVerdictScreens.length = 0;
+  const safeFile = path.join(dir, "safe.py");
+  fs.writeFileSync(safeFile, "x = 1\n");
+  const safeDoc = await vscode.workspace.openTextDocument(safeFile);
+  await typeInto(safeDoc, "# 67\n");
+  const shown = await waitFor(() => mod.recordedVerdictScreens.length > 0, 3000);
+  await typeInto(safeDoc, "# more\n");
+  await sleep(1600);
+  console.log(`RESULT safe mode: verdict shown ${mod.recordedVerdictScreens.length}x, terminated ${recorded.length > 0}`);
+  assert.ok(shown, "safe mode did not show the verdict");
+  assert.equal(mod.recordedVerdictScreens.length, 1, "safe mode showed the verdict more than once");
+  assert.equal(recorded.length, 0, "safe mode terminated");
+  await revert(safeDoc);
+  await judgeConfig.update("action", undefined, global);
+
+  // A file that already contains a 67 can be edited and saved; only a new 67 is punished.
+  recorded.length = 0;
+  const legacyFile = path.join(dir, "legacy.py");
+  fs.writeFileSync(legacyFile, "year = 1967\n");
+  const legacyDoc = await vscode.workspace.openTextDocument(legacyFile);
+  await typeInto(legacyDoc, "x = 1\n");
+  await sleep(1600);
+  await vscode.window.showTextDocument(legacyDoc);
+  await vscode.commands.executeCommand("workbench.action.files.save");
+  await sleep(500);
+  const legacySaved = fs.readFileSync(legacyFile, "utf8") === "x = 1\nyear = 1967\n";
+  console.log(`RESULT file with old 67: edit+save terminated ${recorded.length > 0}, saved ${legacySaved}`);
+  assert.equal(recorded.length, 0, "editing a file with an old 67 terminated");
+  assert.ok(legacySaved, "the edit of a file with an old 67 was not saved");
+  await typeInto(legacyDoc, "y = 67\n");
+  const legacyNew = await waitFor(() => recorded.length > 0, 3000);
+  console.log(`RESULT file with old 67: new 67 terminated ${legacyNew}`);
+  assert.ok(legacyNew, "a new 67 in a file with an old 67 did not terminate");
+  await revert(legacyDoc);
+
+  // A file that cannot be read (e.g. a broken remote connection) must never be overwritten with an empty file.
+  await judgeConfig.update("instantSixtySeven", false, global);
+  recorded.length = 0;
+  const lockedFile = path.join(dir, "locked.rs");
+  fs.writeFileSync(lockedFile, "fn main() {}\n");
+  const lockedDoc = await vscode.workspace.openTextDocument(lockedFile);
+  await typeInto(lockedDoc, "// 67\n");
+  fs.chmodSync(lockedFile, 0o200); // write-only: reading fails, writing works
+  await vscode.window.showTextDocument(lockedDoc);
+  await vscode.commands.executeCommand("workbench.action.files.save");
+  await sleep(800);
+  fs.chmodSync(lockedFile, 0o644);
+  const lockedContent = fs.readFileSync(lockedFile, "utf8");
+  console.log(`RESULT unreadable file: content length ${lockedContent.length}, terminated ${recorded.length > 0}`);
+  assert.ok(lockedContent.includes("fn main"), "an unreadable file was overwritten with an empty file");
+  if (lockedDoc.isDirty) await revert(lockedDoc);
+
+  // Typing during the save: if the document changes while Code Judge reads the file, VS Code drops the no-op edit
+  // and writes the ass code. Code Judge must then undo it on disk. Timing dependent, so it is tried several times.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    recorded.length = 0;
+    const raceFile = path.join(dir, `race${attempt}.rs`);
+    fs.writeFileSync(raceFile, "fn main() {}\n");
+    const raceDoc = await vscode.workspace.openTextDocument(raceFile);
+    await typeInto(raceDoc, "// 67\n");
+    await vscode.window.showTextDocument(raceDoc);
+    const saving = vscode.commands.executeCommand("workbench.action.files.save");
+    await sleep(attempt); // 0..7 ms: lands while the save participants run
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(raceDoc.uri, new vscode.Position(0, 0), "x");
+    await vscode.workspace.applyEdit(edit);
+    await saving;
+    await waitFor(() => recorded.length > 0, 2000);
+    await sleep(400);
+    const raceDisk = fs.readFileSync(raceFile, "utf8");
+    assert.ok(!raceDisk.includes("67"), `typing during the save let the 67 reach the disk (attempt ${attempt})`);
+    if (raceDoc.isDirty) await revert(raceDoc);
+  }
+  console.log("RESULT typing during save: 67 never on disk in 8 attempts");
+  await judgeConfig.update("instantSixtySeven", undefined, global);
+
+  // The "Judge This File" command only shows the verdict, it never discards work.
+  recorded.length = 0;
+  mod.recordedVerdictScreens.length = 0;
+  const cmdFile = path.join(dir, "cmd.py");
+  fs.writeFileSync(cmdFile, "x = 67\n");
+  const cmdDoc = await vscode.workspace.openTextDocument(cmdFile);
+  await vscode.window.showTextDocument(cmdDoc);
+  await vscode.commands.executeCommand("codeJudge.judge");
+  console.log(`RESULT judge command: verdict shown ${mod.recordedVerdictScreens.length}, terminated ${recorded.length > 0}`);
+  assert.equal(recorded.length, 0, "the judge command terminated the session");
+  assert.equal(mod.recordedVerdictScreens.length, 1, "the judge command did not show the verdict");
+
+  // Notebook cells are not judged (an old 67 in a cell must not end the session on every edit).
+  try {
+    recorded.length = 0;
+    const data = new vscode.NotebookData([new vscode.NotebookCellData(vscode.NotebookCellKind.Code, "year = 1967\n", "python")]);
+    const notebook = await vscode.workspace.openNotebookDocument("jupyter-notebook", data);
+    await vscode.window.showNotebookDocument(notebook);
+    const cell = notebook.cellAt(0).document;
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(cell.uri, new vscode.Position(1, 0), "x = 67\n");
+    await vscode.workspace.applyEdit(edit);
+    await sleep(1600);
+    console.log(`RESULT notebook cell with 67: terminated ${recorded.length > 0}`);
+    assert.equal(recorded.length, 0, "a notebook cell was judged");
+    await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+  } catch (err) {
+    if (err instanceof assert.AssertionError) throw err;
+    console.log(`RESULT notebook cell: skipped (${String(err).slice(0, 80)})`);
+  }
+
+  // Huge (generated) files are not judged at all.
+  recorded.length = 0;
+  const bigFile = path.join(dir, "bundle.js");
+  fs.writeFileSync(bigFile, "var a = 67;\n" + "var b = 1;\n".repeat(50_000));
+  const bigDoc = await vscode.workspace.openTextDocument(bigFile);
+  await typeInto(bigDoc, "x");
+  await sleep(1600);
+  console.log(`RESULT 550 KB file: terminated ${recorded.length > 0}`);
+  assert.equal(recorded.length, 0, "a huge file was judged");
+  await revert(bigDoc);
 }

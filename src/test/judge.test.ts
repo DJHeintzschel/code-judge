@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { judgeSource } from "../judge";
+import { MAX_SOURCE_LENGTH, isJudgeable, judgeSource, madeWorse, sanitizeOptions } from "../judge";
 
 const SAMPLES: Array<[string, string]> = [
   ["hello.rs", "rust"],
@@ -97,4 +97,35 @@ test("long lines are penalized and capped", () => {
   const src = Array.from({ length: 20 }, () => "x".repeat(130)).join("\n");
   const verdict = judgeSource(src, "rust", { checkComments: false });
   assert.equal(verdict.totals.find((t) => t.rule === "long-line")?.points, 5);
+});
+
+test("sanitizeOptions repairs broken settings", () => {
+  assert.deepEqual(sanitizeOptions({ maxScore: "abc", maxLineLength: null, checkComments: "yes" }), {
+    maxScore: 10,
+    maxLineLength: 120,
+    checkComments: true,
+  });
+  assert.equal(sanitizeOptions({ maxScore: 0 }).maxScore, 1, "maxScore 0 would make every file ass");
+  assert.equal(sanitizeOptions({ maxScore: -3 }).maxScore, 1);
+  assert.equal(sanitizeOptions({ maxScore: Infinity }).maxScore, 10);
+  assert.equal(sanitizeOptions({ maxLineLength: 5 }).maxLineLength, 20);
+});
+
+test("isJudgeable rejects files over 1 MB", () => {
+  assert.equal(isJudgeable("x".repeat(MAX_SOURCE_LENGTH)), true);
+  assert.equal(isJudgeable("x".repeat(MAX_SOURCE_LENGTH + 1)), false);
+});
+
+test("madeWorse: only a new 67 or a higher score over the limit counts", () => {
+  const v = (text: string, maxScore = 2) => ({ text, verdict: judgeSource(text, "python", { maxScore }) });
+  const legacy67 = "year = 1967\n";
+  assert.equal(madeWorse(v(legacy67), v(legacy67 + "x = 1\n")), false, "editing a file with an old 67");
+  assert.equal(madeWorse(v(legacy67), v(legacy67 + "x = 67\n")), true, "adding a second 67");
+  assert.equal(madeWorse(v(legacy67), v("year = 1900\nx = 67\n")), false, "moving a 67 is not worse");
+  const legacyTodos = "# TODO a\n# TODO b\n# TODO c\nx = 1\n";
+  assert.equal(madeWorse(v(legacyTodos), v("# TODO a\n# TODO b\nx = 1\n")), false, "improving an ass file");
+  assert.equal(madeWorse(v(legacyTodos), v(legacyTodos + "# TODO d\n")), true, "making an ass file worse");
+  assert.equal(madeWorse(v("x = 1\n"), v("# TODO a\n# TODO b\nx = 1\n")), true, "making a clean file ass");
+  assert.equal(madeWorse(v("x = 1\n"), v("# TODO a\nx = 1\n")), false, "worse, but below the limit");
+  assert.equal(madeWorse({ text: "" }, v("# TODO a\n# TODO b\n")), true, "new file that is ass");
 });

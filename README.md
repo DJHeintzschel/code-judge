@@ -31,8 +31,8 @@ And if you type `67` anywhere, it is ass. Immediately.
    "codeJudge.action": "messageOnly"
    ```
    Now Code Judge only shows its verdict and never closes anything.
-4. Open any file in a [supported language](#languages). The status bar shows the current score, e.g. `⚖ 2/10`. Click it for the full report.
-5. Type `67` somewhere. After one second the verdict screen appears.
+4. Open any file in a [supported language](#languages). The status bar shows the current score, e.g. `⚖ 2/10`. Click it for the full report, or run **Code Judge: Judge This File** to see the verdict screen (the command never closes anything).
+5. Type `67` somewhere. After one second the verdict screen appears (in safe mode only once per file, and nothing is closed).
 6. **Arm it:** remove the `"codeJudge.action"` line again (default is `"quit"`). From now on, `67` or saving ass code (`Cmd+S`) discards all unsaved changes and quits VS Code.
 
 ## Install in Zed
@@ -88,11 +88,13 @@ More details, all Zed settings and how it works under the hood: [`zed/README.md`
 | **Comment:** commented-out code (`// x = foo();`, `# print(x)`, `-- import Data.List`) | 1 per line | 6 |
 | **Comment:** more than 60 lines of code with no comments at all | 3 | 3 |
 
-**When it strikes:**
+**When it strikes:** only when you make things **worse**. A file that was already ass before you touched it (an old `1967` somewhere, a legacy file full of TODOs) can still be edited, improved and saved. The status bar still tells you it is ass.
 
-- **While typing:** a `67` ends the session one second after you stop typing. The other rules wait for a save, because half-typed code is often briefly broken.
-- **On save:** ass code is never written to disk. VS Code swaps the content before the save. Zed cannot be stopped from saving, so Code Judge writes the previous content back right after.
-- **Never** for changes that come from outside (git checkout, npm install, formatters on closed files), and never for auto save.
+- **While typing:** a *new* `67` ends the session one second after you stop typing. The other rules wait for a save, because half-typed code is often briefly broken.
+- **On save:** if the save adds a `67` or pushes the score to the limit or higher than it was on disk, the code is never written to disk. VS Code swaps the content before the save. Zed cannot be stopped from saving, so Code Judge writes the previous bytes back right after.
+- **Auto save** only counts for a `67`; other bad code may be auto saved.
+- **Never** for changes that come from outside (git checkout, git pull, npm install), and never for files over 500 KB (generated code, bundles), notebook cells or other virtual documents.
+- Files keep their encoding and line endings: discarding a save restores the exact previous content.
 
 Comments and strings are recognized per language, including the nasty cases: `//` inside strings, regex literals like `/\/\//` in JavaScript, nested `/* /* */ */` in Rust, Swift and Kotlin, raw strings, Python docstrings, Haskell operators like `-->`, `${#arr}` in shell, Lua `[[ ]]`, LaTeX `\%`. Doc comments (`///`, `/** */`, docstrings) may contain code examples, so they never count as commented-out code.
 
@@ -194,6 +196,8 @@ npm run build:zed        # bundles the language server for the Zed extension
 VSCODE_PATH="/path/to/Visual Studio Code.app/Contents/MacOS/Code" npm run test:integration
                          # runs a real VS Code: typing 67, Cmd+S, Save All, external changes
 ```
+
+This repository's own tests are full of `67`s, so `.vscode/settings.json` and `.zed/settings.json` put Code Judge into `messageOnly` mode for this folder. Otherwise working on Code Judge with Code Judge installed would end on the first keystroke.
 
 To try changes in VS Code, open the folder and press **F5**. A second window (Extension Development Host) opens with the `samples/` folder; only that window gets closed.
 

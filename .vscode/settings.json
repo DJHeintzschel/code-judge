@@ -1,0 +1,5 @@
+{
+  // This repository's own tests are full of 67s. Without this, working on Code Judge with Code Judge installed
+  // would end the session on the first keystroke.
+  "codeJudge.action": "messageOnly"
+}

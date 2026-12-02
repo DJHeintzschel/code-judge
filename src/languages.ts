@@ -171,7 +171,8 @@ const CODE_ML: CodeCheck[] = [
 ];
 const CODE_PASCAL: CodeCheck[] = [/;\s*$/, /^(begin|end\.?|var|procedure|function|program|uses)\b/i, /^\w+\s*:=/];
 const CODE_HTML: CodeCheck[] = [/^<\/?[a-zA-Z][\w-]*(\s[^>]*)?\/?>/];
-const CODE_CSS: CodeCheck[] = [/^[.#]?[\w-]+([\s,>+~:]+[.#:]?[\w-]+)*\s*\{/, /^[\w-]+\s*:\s*[^;]+;\s*$/, /^\}\s*$/];
+// Separators and names use disjoint characters, so the repetition cannot backtrack exponentially.
+const CODE_CSS: CodeCheck[] = [/^[.#]?[\w-]+(?:[\s,>+~:]+[.#]?[\w-]+)*\s*\{/, /^[\w-]+\s*:\s*[^;]+;\s*$/, /^\}\s*$/];
 const CODE_VB: CodeCheck[] = [/^(Dim|Sub|Function|End|If|For|Next|Return|Set|Private|Public|Call)\b/, isCodeAssignment];
 const CODE_BAT: CodeCheck[] = [/^set\s+\w+=/i, /^(echo|call|goto|start|cd|del|copy)\s+\S/i];
 const CODE_FORTRAN: CodeCheck[] = [

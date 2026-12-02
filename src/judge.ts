@@ -54,6 +54,35 @@ export interface DiagnosticInfo {
   source?: string;
 }
 
+/** Files longer than this (in characters) are not judged: they are generated code and judging them would freeze the editor. */
+export const MAX_SOURCE_LENGTH = 500_000;
+
+/**
+ * Checks whether a source is small enough to be judged.
+ *
+ * @param text - The full source text.
+ * @returns True if the source is at most `MAX_SOURCE_LENGTH` characters long.
+ */
+export function isJudgeable(text: string): boolean {
+  return text.length <= MAX_SOURCE_LENGTH;
+}
+
+/**
+ * Normalizes user settings so that broken values cannot make every file ass or break the extension.
+ *
+ * @param raw - Settings as read from the editor, possibly with wrong types.
+ * @returns Safe values for the judge options.
+ */
+export function sanitizeOptions(raw: { maxScore?: unknown; maxLineLength?: unknown; checkComments?: unknown }): Omit<JudgeOptions, "diagnostics"> {
+  const num = (v: unknown, fallback: number, min: number, max: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+  return {
+    maxScore: num(raw.maxScore, DEFAULT_OPTIONS.maxScore, 1, 1000),
+    maxLineLength: num(raw.maxLineLength, DEFAULT_OPTIONS.maxLineLength, 20, 10000),
+    checkComments: typeof raw.checkComments === "boolean" ? raw.checkComments : DEFAULT_OPTIONS.checkComments,
+  };
+}
+
 export interface JudgeOptions {
   /** Penalty score from which a file counts as ass. */
   maxScore: number;
@@ -98,7 +127,11 @@ const TODO_RE = /\b(TODO|FIXME|HACK|XXX|KLUDGE)\b/;
 const DESPERATE_RE =
   /\b(idk|wtf|wth|no idea|don'?t touch|do not touch|magic|somehow works|works somehow|why does this work|not sure (?:why|if|how)|keine ahnung|nicht anfassen|funktioniert irgendwie|warum geht das|pfusch|quick ?fix|dirty fix|temp(?:orary)? fix|i hate|ich hasse)\b/i;
 
+/** Longer comment lines are prose or ASCII art, never checked: keeps every pattern fast. */
+const MAX_CODE_LIKE_LENGTH = 300;
+
 function looksLikeCode(content: string, spec: LanguageSpec): boolean {
+  if (content.length > MAX_CODE_LIKE_LENGTH) return false;
   return spec.codeLike.some((check) => (typeof check === "function" ? check(content) : check.test(content)));
 }
 
@@ -265,4 +298,38 @@ export function judgeSource(text: string, languageId: string, options: Partial<J
  */
 export function formatFinding(finding: Finding): string {
   return `Line ${finding.line + 1}: ${finding.message}`;
+}
+
+/**
+ * Counts the occurrences of "67" in a text.
+ *
+ * @param text - Any text.
+ * @returns The number of non-overlapping occurrences.
+ */
+export function countSixtySeven(text: string): number {
+  return text.split("67").length - 1;
+}
+
+/** A version of a file and its verdict. */
+export interface JudgedText {
+  text: string;
+  /** Undefined if the version was not judged (unsupported, too large). */
+  verdict?: Verdict;
+}
+
+/**
+ * Decides whether a change made the code worse, which is what Code Judge punishes.
+ *
+ * A file that was already ass before the change can still be edited and improved: only a new 67, or a score at or
+ * above the limit that is higher than before, counts.
+ *
+ * @param before - The version on disk before the change.
+ * @param after - The changed version.
+ * @returns True if the change made the code worse.
+ */
+export function madeWorse(before: JudgedText, after: JudgedText): boolean {
+  if (countSixtySeven(after.text) > countSixtySeven(before.text)) return true;
+  const verdict = after.verdict;
+  if (!verdict || verdict.score < verdict.maxScore) return false;
+  return before.verdict === undefined || verdict.score > before.verdict.score;
 }

@@ -1,0 +1,31 @@
+# Changelog
+
+## 0.1.1
+
+Safety release: nothing should go wrong beyond what Code Judge is supposed to do.
+
+- Changed: only making the code **worse** is punished: a new `67`, or a save that reaches the score limit and is higher than the version on disk. Before, a file that already contained a `67` (or was already over the limit) could never be saved again, and with an old `67` every keystroke ended the session.
+- Fixed: a CSS comment like `/* a::a::a:: ... */` made the judge hang (exponential regex backtracking), which would have frozen the editor. Comment lines over 300 characters are no longer checked for commented-out code.
+- Fixed: discarding an ass save in VS Code damaged non-ASCII characters in files that are not UTF-8 (e.g. Latin-1). Files are now read in the encoding VS Code uses for them.
+- Fixed (Zed): restoring a file after an ass save could write back an outdated version, losing changes from e.g. `git pull` in between, and could change bytes of non-UTF-8 files. It now writes back the exact previous bytes.
+- Fixed (Zed): the server would have terminated its parent process even if that was not Zed. It now only terminates a process whose executable is Zed, otherwise it shows a message.
+- Fixed (Zed): a missing browser opener (`xdg-open`) could crash the server.
+- Fixed: a failed or cancelled save could trigger a termination on a later, clean save.
+- Fixed: discarding changes could abort halfway on a document VS Code cannot show (notebook cells). Dirty notebooks are now reverted too.
+- Fixed: safe mode (`messageOnly`) did nothing when typing 67. It now shows the verdict once per file.
+- Changed: auto save now intercepts a 67 (before, auto save could write it to disk). Other bad code may still be auto saved.
+- Fixed: if a file could not be read while saving (e.g. a broken remote connection), VS Code wrote an **empty file**. Now the save goes through unchanged and nothing is punished.
+- Fixed: typing while a save runs made VS Code drop the no-op edit, so the 67 reached the disk. Code Judge now notices and writes the previous content back.
+- Fixed: the verdict screen closed all tabs, the sidebar and the panel, and VS Code remembered that for the next start. The layout is no longer touched.
+- Fixed: **Code Judge: Judge This File** terminated the session and discarded all unsaved work. It now only shows the verdict.
+- Fixed: errors from language extensions that existed before VS Code started were not known, so any save of such a file counted as "worse".
+- Fixed (Zed): the editor process is looked up and verified right before terminating, so a pid reused by another program after Zed quit is never killed.
+- Fixed (Zed): changes from outside (git pull) while a buffer is unsaved are now tracked for restoring.
+- Changed: only files, unsaved new files and remote files are judged; notebook cells, chat code blocks and diff views are not.
+- Changed: files over 500 KB are not judged (they took several hundred milliseconds per check and are generated code anyway).
+- Changed: invalid settings (wrong types, `maxScore` of 0, ...) fall back to defaults instead of breaking the judge.
+- Requires VS Code 1.100 or newer.
+
+## 0.1.0
+
+First release.

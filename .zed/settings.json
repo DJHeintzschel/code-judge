@@ -1,0 +1,8 @@
+// This repository's own tests are full of 67s: keep Code Judge in message-only mode while working on it.
+{
+  "lsp": {
+    "code-judge": {
+      "initialization_options": { "action": "messageOnly" }
+    }
+  }
+}

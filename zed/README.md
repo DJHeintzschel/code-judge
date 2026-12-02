@@ -18,9 +18,13 @@ After a change: run `npm run build:zed` again, then click **Rebuild** next to th
 ## What happens
 
 - **While typing:** findings show up as diagnostics (squiggles, problems panel). If the file is ass, the first line says `THIS CODE IS ASS (score ...)`.
+- Only making things worse counts: a *new* `67`, or a save that pushes the score to the limit or higher than the version on disk. Files that are already ass can still be edited and improved.
 - **67 typed:** after one second without typing, unsaved changes in all open files are discarded, the big **THIS CODE IS ASS** page opens in the browser, and Zed is terminated after the countdown.
 - **Saving ass code:** Zed has no way for a language server to intercept a save (`willSaveWaitUntil` is not supported, checked with Zed 1.30). So Zed writes the file, and Code Judge immediately writes the previous content back. Then the same as above.
-- Changes that come from disk (git checkout, npm install) never terminate anything.
+- Changes that come from disk (git checkout, npm install) never terminate anything, and files over 500 KB are not judged.
+- **Restoring after a save** writes back the exact bytes that were on disk before, so other encodings and changes from a `git pull` in between are kept.
+- **Terminating Zed:** the server only ever kills a process whose executable is Zed (`zed`, `zed-editor`, `zeditor`). If it cannot find one, it shows a message and does nothing.
+- **Auto save:** Zed does not tell language servers why a file is saved. With Zed's `"autosave"` turned on, every auto save of ass code counts like a manual save.
 
 Unlike VS Code, errors and warnings from other language servers (rust-analyzer, ...) are not counted: a language server cannot see the diagnostics of other servers.
 
@@ -51,7 +55,7 @@ In Zed's `settings.json`:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `action` | `"quit"` | `"messageOnly"` only shows diagnostics and the verdict, never closes Zed |
+| `action` | `"quit"` | `"messageOnly"` only shows diagnostics and the verdict (once per file), never closes Zed |
 | `enabled` | `true` | `false` behaves like `"messageOnly"` |
 | `instantSixtySeven` | `true` | Terminate as soon as 67 is typed |
 | `judgeOnSave` | `true` | Judge on save (auto save is ignored) |

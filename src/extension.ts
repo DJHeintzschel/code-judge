@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { DiagnosticInfo, Verdict, formatFinding, judgeSource } from "./judge";
+import { DiagnosticInfo, Verdict, countSixtySeven, formatFinding, isJudgeable, judgeSource, madeWorse, sanitizeOptions } from "./judge";
 import { randomBytes } from "node:crypto";
 import { isSupported } from "./languages";
 import { verdictScreenHtml } from "./screen";
@@ -30,6 +30,12 @@ const TYPING_DELAY_MS = 1000;
 const DRY_RUN = process.env.CODE_JUDGE_DRY_RUN === "1";
 /** Terminations recorded in dry-run mode. */
 export const recordedTerminations: Array<{ verdict: Verdict; screenShown: boolean }> = [];
+/** Verdict screens shown in message-only mode, recorded in dry-run mode. */
+export const recordedVerdictScreens: string[] = [];
+/** Documents whose 67 was already shown in message-only mode; cleared once the 67 is gone. */
+const verdictShown = new Set<string>();
+/** Errors and warnings of each document as last seen while it matched the file on disk. */
+const baselineDiagnostics = new Map<string, DiagnosticInfo[]>();
 
 function log(message: string): void {
   output?.appendLine(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
@@ -37,21 +43,33 @@ function log(message: string): void {
 }
 
 /** Verdicts of documents whose save was turned into a no-op; the session ends once the save completes. */
-const pendingTermination = new Map<string, Verdict>();
+const pendingTermination = new Map<string, { verdict: Verdict; since: number; restore: string }>();
+/** Only real files and unsaved new files are judged, not notebook cells, chat code blocks, diff views or settings. */
+const JUDGED_SCHEMES = new Set(["file", "untitled", "vscode-remote"]);
+/** A save that did not complete within this time (failed, cancelled) must not trigger a later termination. */
+const PENDING_TIMEOUT_MS = 10_000;
+const ACTIONS: readonly Action[] = ["quit", "closeWindow", "messageOnly"];
 
+/** Reads the settings and replaces invalid values (wrong types, out of range) with defaults. */
 function readConfig(): Config {
   const c = vscode.workspace.getConfiguration("codeJudge");
+  const bool = (key: string, fallback: boolean) => {
+    const v = c.get<unknown>(key);
+    return typeof v === "boolean" ? v : fallback;
+  };
+  const action = c.get<unknown>("action");
+  const countdown = c.get<unknown>("countdownSeconds");
+  const excluded = c.get<unknown>("excludedLanguages");
+  const judge = sanitizeOptions({ maxScore: c.get("maxScore"), maxLineLength: c.get("maxLineLength"), checkComments: c.get("checkComments") });
   return {
-    enabled: c.get("enabled", true),
-    action: c.get<Action>("action", "quit"),
-    judgeOnSave: c.get("judgeOnSave", true),
-    instantSixtySeven: c.get("instantSixtySeven", true),
-    countdownSeconds: c.get("countdownSeconds", 4),
-    maxScore: c.get("maxScore", 10),
-    checkComments: c.get("checkComments", true),
-    useDiagnostics: c.get("useDiagnostics", true),
-    maxLineLength: c.get("maxLineLength", 120),
-    excludedLanguages: c.get<string[]>("excludedLanguages", []),
+    enabled: bool("enabled", true),
+    action: ACTIONS.includes(action as Action) ? (action as Action) : "quit",
+    judgeOnSave: bool("judgeOnSave", true),
+    instantSixtySeven: bool("instantSixtySeven", true),
+    countdownSeconds: typeof countdown === "number" && Number.isFinite(countdown) ? Math.min(30, Math.max(0, countdown)) : 4,
+    useDiagnostics: bool("useDiagnostics", true),
+    excludedLanguages: Array.isArray(excluded) ? excluded.filter((x): x is string => typeof x === "string") : [],
+    ...judge,
   };
 }
 
@@ -73,14 +91,34 @@ function collectDiagnostics(doc: vscode.TextDocument): DiagnosticInfo[] {
 }
 
 function evaluate(doc: vscode.TextDocument): Verdict | undefined {
+  return judgeText(doc.getText(), doc, collectDiagnostics(doc));
+}
+
+/** Judges a version of a document (the buffer, or the file on disk) with the given diagnostics. */
+function judgeText(text: string, doc: vscode.TextDocument, diagnostics: DiagnosticInfo[]): Verdict | undefined {
   const cfg = readConfig();
+  if (!JUDGED_SCHEMES.has(doc.uri.scheme)) return undefined;
   if (!isSupported(doc.languageId) || cfg.excludedLanguages.includes(doc.languageId)) return undefined;
-  return judgeSource(doc.getText(), doc.languageId, {
+  if (!isJudgeable(text)) return undefined;
+  return judgeSource(text, doc.languageId, {
     maxScore: cfg.maxScore,
     checkComments: cfg.checkComments,
     maxLineLength: cfg.maxLineLength,
-    diagnostics: cfg.useDiagnostics ? collectDiagnostics(doc) : [],
+    diagnostics: cfg.useDiagnostics ? diagnostics : [],
   });
+}
+
+/** Remembers the diagnostics of a document while it matches the file on disk, as the baseline for "made it worse". */
+function captureBaseline(doc: vscode.TextDocument): void {
+  if (!doc.isDirty) baselineDiagnostics.set(doc.uri.toString(), collectDiagnostics(doc));
+}
+
+function onDiagnosticsChanged(e: vscode.DiagnosticChangeEvent): void {
+  for (const uri of e.uris) {
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+    if (doc) captureBaseline(doc);
+  }
+  scheduleStatusUpdate();
 }
 
 function summary(verdict: Verdict, limit = 8): string {
@@ -90,12 +128,28 @@ function summary(verdict: Verdict, limit = 8): string {
   return lines.join("\n");
 }
 
-/** Reverts every unsaved document so that quitting neither prompts nor hot-exit-backs-up the changes. */
+/**
+ * Reverts every unsaved document and notebook so that quitting neither prompts nor backs up the changes.
+ * A document that cannot be reverted is skipped; VS Code's hot exit then keeps it, nothing is lost by accident.
+ */
 async function discardAllChanges(): Promise<void> {
   for (const doc of vscode.workspace.textDocuments) {
-    if (!doc.isDirty) continue;
-    await vscode.window.showTextDocument(doc, { preview: false });
-    await vscode.commands.executeCommand("workbench.action.files.revert");
+    if (!doc.isDirty || doc.uri.scheme === "vscode-notebook-cell") continue;
+    try {
+      await vscode.window.showTextDocument(doc, { preview: false });
+      await vscode.commands.executeCommand("workbench.action.files.revert");
+    } catch (err) {
+      log(`could not discard ${doc.uri.toString()}: ${String(err)}`);
+    }
+  }
+  for (const notebook of vscode.workspace.notebookDocuments) {
+    if (!notebook.isDirty) continue;
+    try {
+      await vscode.window.showNotebookDocument(notebook, { preview: false });
+      await vscode.commands.executeCommand("workbench.action.files.revert");
+    } catch (err) {
+      log(`could not discard notebook ${notebook.uri.toString()}: ${String(err)}`);
+    }
   }
 }
 
@@ -105,13 +159,14 @@ async function terminate(verdict: Verdict): Promise<void> {
   log(`terminating (score ${verdict.score}/${verdict.maxScore}, fatal: ${verdict.fatal})`);
   try {
     if (DRY_RUN) {
-      const panel = await showScreen(verdict, { terminating: true, seconds: 0, takeOverLayout: false });
+      const panel = await showScreen(verdict, { terminating: true, seconds: 0 });
       recordedTerminations.push({ verdict, screenShown: panel.visible });
       panel.dispose();
       return;
     }
     await discardAllChanges();
-    await showScreen(verdict, { terminating: true, seconds: readConfig().countdownSeconds, takeOverLayout: true });
+    await showScreen(verdict, { terminating: true, seconds: readConfig().countdownSeconds });
+    if (effectiveAction(readConfig()) === "messageOnly") return; // Disarmed during the countdown.
     const action = effectiveAction(readConfig());
     await vscode.commands.executeCommand(action === "closeWindow" ? "workbench.action.closeWindow" : "workbench.action.quit");
   } finally {
@@ -120,16 +175,12 @@ async function terminate(verdict: Verdict): Promise<void> {
 }
 
 /**
- * Opens the full-screen verdict page in a webview.
+ * Opens the verdict page in a webview in the active editor group.
  *
- * With `takeOverLayout`, all other editors, the sidebars and the panel are closed so the page fills the window.
- * Only use that after all changes were discarded, otherwise closing editors asks to save.
- * Resolves after the countdown, or early if the page is closed.
+ * It deliberately does not close tabs, the sidebar or the panel: VS Code would remember that layout for the next
+ * session. Resolves after the countdown, or early if the page is closed.
  */
-async function showScreen(
-  verdict: Verdict,
-  options: { terminating: boolean; seconds: number; takeOverLayout: boolean },
-): Promise<vscode.WebviewPanel> {
+async function showScreen(verdict: Verdict, options: { terminating: boolean; seconds: number }): Promise<vscode.WebviewPanel> {
   const panel = vscode.window.createWebviewPanel(
     "codeJudge.verdict",
     options.terminating ? "SESSION TERMINATED" : "Code Judge",
@@ -141,21 +192,6 @@ async function showScreen(
     seconds: options.seconds,
     nonce: randomBytes(16).toString("base64"),
   });
-  if (options.takeOverLayout) {
-    for (const command of [
-      "workbench.action.closeEditorsInOtherGroups",
-      "workbench.action.closeOtherEditors",
-      "workbench.action.closeSidebar",
-      "workbench.action.closeAuxiliaryBar",
-      "workbench.action.closePanel",
-    ]) {
-      try {
-        await vscode.commands.executeCommand(command);
-      } catch {
-        // Older VS Code versions may not know every layout command.
-      }
-    }
-  }
   if (options.seconds > 0) {
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, options.seconds * 1000);
@@ -168,43 +204,91 @@ async function showScreen(
   return panel;
 }
 
-async function showVerdictOnly(verdict: Verdict): Promise<void> {
-  await showScreen(verdict, { terminating: false, seconds: 0, takeOverLayout: false });
+async function showVerdictOnly(verdict: Verdict, doc?: vscode.TextDocument): Promise<void> {
+  if (DRY_RUN) recordedVerdictScreens.push(doc?.uri.toString() ?? "");
+  const panel = await showScreen(verdict, { terminating: false, seconds: 0 });
+  if (DRY_RUN) panel.dispose();
 }
 
-async function contentsOnDisk(uri: vscode.Uri): Promise<string> {
+/**
+ * Reads a file in the encoding VS Code uses for it, so restoring it never changes non-ASCII characters.
+ *
+ * @returns The content, `""` for a file that does not exist yet (or an untitled document), and `undefined` if the
+ *   content cannot be known (read error, e.g. a broken remote connection). Callers must then do nothing.
+ */
+async function contentsOnDisk(uri: vscode.Uri): Promise<string | undefined> {
+  if (uri.scheme === "untitled") return "";
+  let bytes: Uint8Array;
   try {
-    return new TextDecoder().decode(await vscode.workspace.fs.readFile(uri));
-  } catch {
-    return "";
+    bytes = await vscode.workspace.fs.readFile(uri);
+  } catch (err) {
+    if (err instanceof vscode.FileSystemError && err.code === "FileNotFound") return "";
+    log(`could not read ${uri.toString()}: ${String(err)}`);
+    return undefined;
+  }
+  try {
+    return await vscode.workspace.decode(bytes, { uri });
+  } catch (err) {
+    log(`could not decode ${uri.toString()}: ${String(err)}`);
+    return undefined;
   }
 }
 
 function onWillSave(e: vscode.TextDocumentWillSaveEvent): void {
+  const doc = e.document;
+  const key = doc.uri.toString();
+  pendingTermination.delete(key);
   if (terminating) return;
   const cfg = readConfig();
-  if (!cfg.judgeOnSave || e.reason !== vscode.TextDocumentSaveReason.Manual) return;
-  const doc = e.document;
+  if (!cfg.judgeOnSave) return;
   const verdict = evaluate(doc);
-  log(`will save ${vscode.workspace.asRelativePath(doc.uri)} (reason ${e.reason}): ${verdict ? `${verdict.score}/${verdict.maxScore}${verdict.isAss ? " ASS" : ""}` : "unsupported language"}`);
+  log(`will save ${vscode.workspace.asRelativePath(doc.uri)} (reason ${e.reason}): ${verdict ? `${verdict.score}/${verdict.maxScore}${verdict.isAss ? " ASS" : ""}` : "not judged"}`);
   if (!verdict?.isAss) return;
-  if (effectiveAction(cfg) === "messageOnly") {
-    void showVerdictOnly(verdict);
-    return;
-  }
-  // Replace the buffer with what is on disk, so the save writes nothing new.
-  pendingTermination.set(doc.uri.toString(), verdict);
-  const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
-  e.waitUntil(contentsOnDisk(doc.uri).then((disk) => [vscode.TextEdit.replace(fullRange, disk)]));
+  const manual = e.reason === vscode.TextDocumentSaveReason.Manual;
+  const text = doc.getText();
+  const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(text.length));
+  e.waitUntil(
+    (async () => {
+      const disk = await contentsOnDisk(doc.uri);
+      // Could not read the file safely: let this save through instead of risking a broken file.
+      if (disk === undefined) return [];
+      // Unknown baseline: assume the current errors existed before, so they cannot count as "made it worse".
+      const before = { text: disk, verdict: judgeText(disk, doc, baselineDiagnostics.get(key) ?? collectDiagnostics(doc)) };
+      if (!madeWorse(before, { text, verdict })) {
+        log("not worse than the version on disk, saving");
+        return [];
+      }
+      // Auto save only counts for a new 67: the score of half-typed code is often only briefly bad.
+      if (!manual && countSixtySeven(text) <= countSixtySeven(disk)) return [];
+      if (effectiveAction(readConfig()) === "messageOnly") {
+        if (manual) void showVerdictOnly(verdict, doc);
+        return [];
+      }
+      // Replace the buffer with what is on disk, so the save writes nothing new.
+      pendingTermination.set(key, { verdict, since: Date.now(), restore: disk });
+      return [vscode.TextEdit.replace(fullRange, disk)];
+    })(),
+  );
 }
 
-function onDidSave(doc: vscode.TextDocument): void {
+async function onDidSave(doc: vscode.TextDocument): Promise<void> {
   const key = doc.uri.toString();
-  const verdict = pendingTermination.get(key);
-  log(`did save ${vscode.workspace.asRelativePath(doc.uri)} (pending termination: ${!!verdict})`);
-  if (!verdict) return;
+  const pending = pendingTermination.get(key);
   pendingTermination.delete(key);
-  void terminate(verdict);
+  captureBaseline(doc);
+  const fresh = pending !== undefined && Date.now() - pending.since < PENDING_TIMEOUT_MS;
+  log(`did save ${vscode.workspace.asRelativePath(doc.uri)} (pending termination: ${fresh})`);
+  if (!fresh) return;
+  if (doc.getText() !== pending.restore) {
+    // VS Code did not apply our edit (the document changed during the save), so the ass code was written: undo it.
+    try {
+      await vscode.workspace.fs.writeFile(doc.uri, await vscode.workspace.encode(pending.restore, { uri: doc.uri }));
+      log("the save could not be turned into a no-op, restored the previous content on disk");
+    } catch (err) {
+      log(`could not restore ${key}: ${String(err)}`);
+    }
+  }
+  void terminate(pending.verdict);
 }
 
 /** Ends the session as soon as a 67 shows up, without waiting for a save. */
@@ -213,21 +297,31 @@ function onDidChange(e: vscode.TextDocumentChangeEvent): void {
   if (doc === vscode.window.activeTextEditor?.document) scheduleStatusUpdate();
   const cfg = readConfig();
   if (terminating || e.contentChanges.length === 0 || !cfg.instantSixtySeven || !isSupported(doc.languageId)) return;
-  if (effectiveAction(cfg) === "messageOnly") return;
   const key = doc.uri.toString();
   clearTimeout(typingTimers.get(key));
   typingTimers.set(
     key,
-    setTimeout(() => {
+    setTimeout(async () => {
       typingTimers.delete(key);
       // Only react to typing. Reloads from disk (git checkout, npm install) leave the document clean.
       // Checked here and not in the event: on the first edit of a clean file the event fires before isDirty is set.
       if (!doc.isDirty || terminating) return;
       const verdict = evaluate(doc);
-      log(`typing check ${vscode.workspace.asRelativePath(doc.uri)} (${doc.languageId}): ${verdict ? `${verdict.score}/${verdict.maxScore}${verdict.fatal ? " 67" : ""}` : "not judged"}`);
-      if (!verdict?.fatal) return;
-      log(`67 typed in ${vscode.workspace.asRelativePath(doc.uri)}`);
-      void terminate(verdict);
+      // Only a new 67 counts: a 67 that is already in the file on disk must not block editing the file.
+      const disk = verdict?.fatal ? await contentsOnDisk(doc.uri) : undefined;
+      const newSixtySeven = disk !== undefined && countSixtySeven(doc.getText()) > countSixtySeven(disk);
+      log(`typing check ${vscode.workspace.asRelativePath(doc.uri)} (${doc.languageId}): ${verdict ? `${verdict.score}/${verdict.maxScore}${newSixtySeven ? " new 67" : ""}` : "not judged"}`);
+      if (!verdict || !newSixtySeven || !doc.isDirty || terminating) {
+        verdictShown.delete(key);
+        return;
+      }
+      if (effectiveAction(readConfig()) !== "messageOnly") {
+        void terminate(verdict);
+      } else if (!verdictShown.has(key)) {
+        // Safe mode: show the verdict once, not on every keystroke.
+        verdictShown.add(key);
+        void showVerdictOnly(verdict, doc);
+      }
     }, TYPING_DELAY_MS),
   );
 }
@@ -243,8 +337,8 @@ async function judgeActiveFile(): Promise<void> {
     void vscode.window.showInformationMessage(`Code Judge: ${verdict.score}/${verdict.maxScore}. Not ass. Yet.`);
     return;
   }
-  if (effectiveAction(readConfig()) === "messageOnly") await showVerdictOnly(verdict);
-  else await terminate(verdict);
+  // A command someone runs out of curiosity must never discard their work: only show the verdict.
+  await showVerdictOnly(verdict);
 }
 
 function reportActiveFile(): void {
@@ -279,7 +373,8 @@ function updateStatus(): void {
     statusItem.backgroundColor =
       verdict.score >= verdict.maxScore * 0.7 ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined;
   }
-  statusItem.tooltip = `Code Judge\n${summary(verdict, 5)}\n\nClick for the full report.`;
+  const hint = verdict.isAss ? "\nOnly changes that make it worse (a new 67, a higher score) are punished." : "";
+  statusItem.tooltip = `Code Judge\n${summary(verdict, 5)}\n${hint}\nClick for the full report.`;
   statusItem.show();
 }
 
@@ -303,14 +398,21 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("codeJudge.judge", judgeActiveFile),
     vscode.commands.registerCommand("codeJudge.report", reportActiveFile),
     vscode.workspace.onWillSaveTextDocument(onWillSave),
-    vscode.workspace.onDidSaveTextDocument(onDidSave),
+    vscode.workspace.onDidSaveTextDocument((doc) => void onDidSave(doc)),
     vscode.window.onDidChangeActiveTextEditor(scheduleStatusUpdate),
     vscode.workspace.onDidChangeTextDocument(onDidChange),
-    vscode.languages.onDidChangeDiagnostics(scheduleStatusUpdate),
+    vscode.languages.onDidChangeDiagnostics(onDiagnosticsChanged),
+    vscode.workspace.onDidOpenTextDocument(captureBaseline),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      baselineDiagnostics.delete(doc.uri.toString());
+      verdictShown.delete(doc.uri.toString());
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("codeJudge")) scheduleStatusUpdate();
     }),
   );
+  // Documents opened before activation: their diagnostics so far are the baseline.
+  for (const doc of vscode.workspace.textDocuments) captureBaseline(doc);
   updateStatus();
 }
 
