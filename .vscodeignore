@@ -1,0 +1,15 @@
+.vscode/**
+.vscode-test/**
+.github/**
+docs/**
+src/**
+samples/**
+zed/**
+out/test/**
+out/integration/**
+out/integration-workspace/**
+out/server/**
+out/server-test/**
+**/*.map
+tsconfig.json
+.gitignore

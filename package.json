@@ -1,0 +1,138 @@
+{
+  "name": "code-judge",
+  "displayName": "Code Judge",
+  "description": "Judges your code quality. If the code is ass, the session is terminated.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DJHeintzschel/code-judge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/DJHeintzschel/code-judge/issues"
+  },
+  "homepage": "https://github.com/DJHeintzschel/code-judge#readme",
+  "keywords": [
+    "linter",
+    "code quality",
+    "67",
+    "joke",
+    "comments"
+  ],
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Linters",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "codeJudge.judge",
+        "title": "Judge This File",
+        "category": "Code Judge"
+      },
+      {
+        "command": "codeJudge.report",
+        "title": "Show Report",
+        "category": "Code Judge"
+      }
+    ],
+    "configuration": {
+      "title": "Code Judge",
+      "properties": {
+        "codeJudge.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Terminate the session when the code is ass. When disabled, Code Judge only shows the verdict."
+        },
+        "codeJudge.action": {
+          "type": "string",
+          "enum": [
+            "quit",
+            "closeWindow",
+            "messageOnly"
+          ],
+          "enumDescriptions": [
+            "Discard all unsaved changes and quit VS Code.",
+            "Discard all unsaved changes and close only the current window.",
+            "Only show the message, do not close anything."
+          ],
+          "default": "quit",
+          "description": "What happens when the code is ass."
+        },
+        "codeJudge.judgeOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Judge a file when it is saved manually (Cmd+S). Auto save is ignored."
+        },
+        "codeJudge.instantSixtySeven": {
+          "type": "boolean",
+          "default": true,
+          "description": "Terminate as soon as a 67 is typed (after one second without typing), without waiting for a save."
+        },
+        "codeJudge.countdownSeconds": {
+          "type": "number",
+          "default": 4,
+          "minimum": 1,
+          "maximum": 30,
+          "description": "How long the \"this code is ass\" screen is shown before VS Code closes."
+        },
+        "codeJudge.maxScore": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "description": "Penalty score from which a file counts as ass."
+        },
+        "codeJudge.checkComments": {
+          "type": "boolean",
+          "default": true,
+          "description": "Also judge comments (TODOs, desperate comments, commented-out code, missing comments)."
+        },
+        "codeJudge.useDiagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Count errors and warnings reported by language extensions (rust-analyzer, Pylance, HLS, Java, C/C++)."
+        },
+        "codeJudge.maxLineLength": {
+          "type": "number",
+          "default": 120,
+          "minimum": 40,
+          "description": "Lines longer than this are penalized."
+        },
+        "codeJudge.excludedLanguages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "VS Code language ids that are never judged, e.g. [\"yaml\", \"markdown\"]."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test": "npm run compile && node --test \"out/test/**/*.test.js\"",
+    "test:integration": "npm run compile && node out/integration/run.js",
+    "package": "npm run compile && npx --yes @vscode/vsce package",
+    "build:zed": "npm run compile && esbuild src/server/main.ts --bundle --platform=node --target=node18 --outfile=zed/server/code-judge-server.js --legal-comments=none",
+    "test:server": "npm run build:zed && node out/server-test/run.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "^3.1.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.6.0",
+    "vscode-languageserver": "^9.0.1",
+    "vscode-languageserver-textdocument": "^1.0.16"
+  }
+}
