@@ -23,17 +23,16 @@ And if you type `67` anywhere, it is ass. Immediately. (`six seven`, `sechs sieb
 
 ## Install in VS Code
 
-1. Download `code-judge-<version>.vsix` from the [latest release](https://github.com/DJHeintzschel/code-judge/releases/latest).
-2. In VS Code open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`), run **Extensions: Install from VSIX...** and pick the file.
-   Or in a terminal: `code --install-extension code-judge-<version>.vsix`
-3. **Start in safe mode.** Open your settings (`Cmd+Shift+P` → **Preferences: Open User Settings (JSON)**) and add:
+1. Install it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=djheintzschel.code-judge): search for **Code Judge** in the Extensions view, or run `code --install-extension djheintzschel.code-judge`.
+   Without the Marketplace: download `code-judge-<version>.vsix` from the [latest release](https://github.com/DJHeintzschel/code-judge/releases/latest) and run **Extensions: Install from VSIX...** (or `code --install-extension code-judge-<version>.vsix`).
+2. **Start in safe mode.** Open your settings (`Cmd+Shift+P` → **Preferences: Open User Settings (JSON)**) and add:
    ```json
    "codeJudge.action": "messageOnly"
    ```
    Now Code Judge only shows its verdict and never closes anything.
-4. Open any file in a [supported language](#languages). The status bar shows the current score, e.g. `⚖ 2/10`. Click it for the full report, or run **Code Judge: Judge This File** to see the verdict screen (the command never closes anything).
-5. Type `67` somewhere. After one second the verdict screen appears (in safe mode only once per file, and nothing is closed).
-6. **Arm it:** remove the `"codeJudge.action"` line again (default is `"quit"`). From now on, `67` or saving ass code (`Cmd+S`) discards all unsaved changes and quits VS Code.
+3. Open any file in a [supported language](#languages). The status bar shows the current score, e.g. `⚖ 2/10`. Click it for the full report, or run **Code Judge: Judge This File** to see the verdict screen (the command never closes anything).
+4. Type `67` somewhere. After one second the verdict screen appears (in safe mode only once per file, and nothing is closed).
+5. **Arm it:** remove the `"codeJudge.action"` line again (default is `"quit"`). From now on, `67` or saving ass code (`Cmd+S`) discards all unsaved changes and quits VS Code.
 
 ## Install in Zed
 
@@ -48,7 +47,7 @@ Zed extensions are built from source, so you need [Node.js](https://nodejs.org) 
    rustup target add wasm32-wasip2
    ```
 2. In Zed open the Command Palette (`Cmd+Shift+P`), run **zed: install dev extension** and pick the folder `code-judge/zed`. Zed compiles the extension, which takes a moment the first time.
-3. **Start in safe mode.** Open the settings (`Cmd+,`) and add:
+2. **Start in safe mode.** Open the settings (`Cmd+,`) and add:
    ```json
    "lsp": {
      "code-judge": {
@@ -58,7 +57,7 @@ Zed extensions are built from source, so you need [Node.js](https://nodejs.org) 
    ```
 4. Open any code file. Findings show up as squiggles and in the problems panel. If the file is ass, line 1 says `THIS CODE IS ASS`.
 5. Type `67`. The verdict screen opens in your browser.
-6. **Arm it:** remove the `"action": "messageOnly"` line and run **editor: restart language server**. From now on, `67` or saving ass code discards unsaved changes and terminates Zed.
+5. **Arm it:** remove the `"action": "messageOnly"` line and run **editor: restart language server**. From now on, `67` or saving ass code discards unsaved changes and terminates Zed.
 
 More details, all Zed settings and how it works under the hood: [`zed/README.md`](zed/README.md).
 

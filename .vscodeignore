@@ -14,3 +14,4 @@ out/server-test/**
 tsconfig.json
 .gitignore
 .zed/**
+images/icon.svg

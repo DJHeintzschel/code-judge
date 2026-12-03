@@ -1,10 +1,15 @@
 {
   "name": "code-judge",
   "displayName": "Code Judge",
-  "description": "Judges your code quality. If the code is ass, the session is terminated.",
+  "description": "Judges your code quality. If the code is ass, the session is terminated. Warning: by default this really discards unsaved changes and quits VS Code.",
   "version": "0.1.1",
-  "publisher": "local",
+  "publisher": "djheintzschel",
   "license": "MIT",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#1A0A0C",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/DJHeintzschel/code-judge.git"
