@@ -4,16 +4,35 @@ The same judge as the VS Code extension (all languages, the 67 rule, comment che
 
 ## Install
 
-1. Build the server bundle (once, and after every change to `src/`):
-   ```bash
-   cd code-judge
-   npm install
-   npm run build:zed      # writes zed/server/code-judge-server.js
-   ```
-2. In Zed: Command Palette, **zed: install dev extension**, pick the folder `code-judge/zed`.
+1. In Zed: Command Palette, **zed: install dev extension**, pick the folder `code-judge/zed`.
    Zed compiles the extension itself (needs Rust via rustup and `rustup target add wasm32-wasip2`).
+2. On the first start the extension downloads `code-judge-server.js` from the GitHub release that matches its version (`v` + `version` in `extension.toml`) and runs it with the Node.js that ships with Zed.
 
-After a change: run `npm run build:zed` again, then click **Rebuild** next to the extension in the Zed extensions view.
+### Developing the server
+
+The extension always runs the released server. To try local changes in `src/`, build the bundle and point Zed at it:
+
+```bash
+npm install
+npm run build:zed      # writes zed/server/code-judge-server.js
+```
+
+```json
+"lsp": {
+  "code-judge": {
+    "binary": {
+      "path": "node",
+      "arguments": ["/absolute/path/to/code-judge/zed/server/code-judge-server.js", "--stdio"]
+    }
+  }
+}
+```
+
+After a change: run `npm run build:zed` again, then **editor: restart language server**.
+
+### Releasing
+
+Every GitHub release `vX.Y.Z` needs the asset `code-judge-server.js` (from `npm run build:zed`), otherwise the Zed extension of that version cannot start. Bump `version` in `extension.toml` and `Cargo.toml` together, they must match the tag.
 
 ## What happens
 

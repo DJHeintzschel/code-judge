@@ -36,18 +36,15 @@ And if you type `67` anywhere, it is ass. Immediately. (`six seven`, `sechs sieb
 
 ## Install in Zed
 
-Zed extensions are built from source, so you need [Node.js](https://nodejs.org) and [Rust via rustup](https://rustup.rs).
+The Zed extension is built from source, so you need [Rust via rustup](https://rustup.rs). The language server itself is downloaded from the matching GitHub release on first start.
 
-1. Get the code and build the language server:
+1. Get the code:
    ```bash
    git clone https://github.com/DJHeintzschel/code-judge.git
-   cd code-judge
-   npm install
-   npm run build:zed
    rustup target add wasm32-wasip2
    ```
 2. In Zed open the Command Palette (`Cmd+Shift+P`), run **zed: install dev extension** and pick the folder `code-judge/zed`. Zed compiles the extension, which takes a moment the first time.
-2. **Start in safe mode.** Open the settings (`Cmd+,`) and add:
+3. **Start in safe mode.** Open the settings (`Cmd+,`) and add:
    ```json
    "lsp": {
      "code-judge": {
@@ -57,7 +54,7 @@ Zed extensions are built from source, so you need [Node.js](https://nodejs.org) 
    ```
 4. Open any code file. Findings show up as squiggles and in the problems panel. If the file is ass, line 1 says `THIS CODE IS ASS`.
 5. Type `67`. The verdict screen opens in your browser.
-5. **Arm it:** remove the `"action": "messageOnly"` line and run **editor: restart language server**. From now on, `67` or saving ass code discards unsaved changes and terminates Zed.
+6. **Arm it:** remove the `"action": "messageOnly"` line and run **editor: restart language server**. From now on, `67` or saving ass code discards unsaved changes and terminates Zed.
 
 More details, all Zed settings and how it works under the hood: [`zed/README.md`](zed/README.md).
 
@@ -191,7 +188,7 @@ npm install
 npm test                 # unit tests: lexer, rules, verdict screen
 npm run test:server      # language server tests, talks LSP like Zed does
 npm run package          # builds code-judge-<version>.vsix
-npm run build:zed        # bundles the language server for the Zed extension
+npm run build:zed        # bundles the language server for Zed (attach it to every GitHub release)
 VSCODE_PATH="/path/to/Visual Studio Code.app/Contents/MacOS/Code" npm run test:integration
                          # runs a real VS Code: typing 67, Cmd+S, Save All, external changes
 ```
