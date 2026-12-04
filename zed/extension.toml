@@ -1,4 +1,4 @@
-id = "code-judge"
+id = "code-judge-lsp"
 name = "Code Judge"
 version = "0.1.1"
 schema_version = 1
