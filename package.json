@@ -2,7 +2,7 @@
   "name": "code-judge",
   "displayName": "Code Judge",
   "description": "Judges your code quality. If the code is ass, the session is terminated. Warning: by default this really discards unsaved changes and quits VS Code.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "djheintzschel",
   "license": "MIT",
   "icon": "images/icon.png",

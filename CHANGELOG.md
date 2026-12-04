@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - Added: swallowed errors. An empty `catch`, `except: pass` (catch-alls only), `rescue nil`, `.catch(() => {})`, `if err != nil {}` or `Err(_) => {}` costs 2 points, up to 6. A comment in the block that explains why makes it a decision instead.
 - Added: cheating. Comments and attributes that switch off a linter, type checker or coverage tool (`@ts-ignore`, `eslint-disable`, `noqa`, `type: ignore`, `#[allow(...)]`, `@SuppressWarnings`, `istanbul ignore`, ...) cost 1 point each, up to 5.
