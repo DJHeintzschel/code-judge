@@ -79,6 +79,10 @@ More details, all Zed settings and how it works under the hood: [`zed/README.md`
 | Control flow (`if`, `for`, `while`, `switch`, `try`, ...) nested deeper than `maxNesting` (default 5) | 1 for the 6th level, 2 for the 7th, ... | 10 |
 | Blocks nested too deep, only in languages without control flow keywords (Haskell, Elm, OCaml, CSS, ...) | 1 per line | 5 |
 | Function longer than `maxFunctionLength` (default 150) lines of code | 2 per started 50 lines over | 6 |
+| Function with more than `maxParameters` (default 5) parameters (`self` and `this` do not count) | 1 per extra parameter | 5 |
+| Swallowed error: `catch (e) {}`, `except: pass`, `rescue nil`, `.catch(() => {})`, `if err != nil {}` | 2 each | 6 |
+| Cheating: `// @ts-ignore`, `// eslint-disable`, `# noqa`, `# type: ignore`, `#[allow(...)]`, `@SuppressWarnings`, ... | 1 each | 5 |
+| Copy-paste: a block of 6 or more lines that already appears earlier in the file | 2 each | 6 |
 | Mixed tabs and spaces for indentation | 2 | 2 |
 | File longer than 1000 lines | 3 | 3 |
 | **Comment:** `TODO`, `FIXME`, `HACK`, `XXX` | 1 each | 5 |
@@ -89,6 +93,8 @@ More details, all Zed settings and how it works under the hood: [`zed/README.md`
 Nesting counts only control flow: functions, classes, lambdas and object literals in between do not add a level, and an `else`, `elif` or `catch` belongs to its `if` or `try`. Nine levels deep is ass on its own (1 + 2 + 3 + 4 = 10 points).
 
 Function length counts only lines of code in the body: blank lines, comments and docstrings are free, so explaining your code never makes it longer. Classes, test suites (`describe(() => { ... })`) and other callbacks passed as arguments are not functions here.
+
+An empty `catch` with a comment that explains why (`catch { // already gone }`) is a decision, not a swallowed error. In Python only catch-alls count (`except:`, `except Exception:`); ignoring one specific error like `except ImportError: pass` is fine. Copy-paste ignores indentation, blank lines and comments, but not lines that look the same everywhere (`}`, `end`, `case 1:`).
 
 **When it strikes:** only when you make things **worse**. A file that was already ass before you touched it (an old `1967` somewhere, a legacy file full of TODOs) can still be edited, improved and saved. The status bar still tells you it is ass.
 
@@ -185,6 +191,7 @@ VS Code (`settings.json`):
 | `codeJudge.maxLineLength` | `120` | Maximum line length |
 | `codeJudge.maxNesting` | `5` | How deep control flow may be nested before it costs points |
 | `codeJudge.maxFunctionLength` | `150` | Lines of code a function may have (blank lines and comments do not count) |
+| `codeJudge.maxParameters` | `5` | Parameters a function may have |
 | `codeJudge.excludedLanguages` | `[]` | Language ids that are never judged |
 
 Zed uses the same names without the `codeJudge.` prefix inside `lsp.code-judge.initialization_options`, see [`zed/README.md`](zed/README.md).
@@ -212,6 +219,7 @@ To try changes in VS Code, open the folder and press **F5**. A second window (Ex
 | `src/languages.ts` | The language table: comment and string syntax, nesting, commented-out code patterns |
 | `src/lexer.ts` | Finds comments and literals |
 | `src/judge.ts` | The rules and the score |
+| `src/smells.ts` | Swallowed errors, cheating comments, copy-paste |
 | `src/screen.ts` | The verdict screen |
 | `src/extension.ts` | VS Code extension |
 | `src/server/` | Language server used by Zed |

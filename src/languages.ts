@@ -53,6 +53,8 @@ export interface LanguageSpec extends LexSpec {
    * block depth from `nesting` is (Haskell-like languages, CSS).
    */
   control?: ControlFlow;
+  /** Patterns (with the `g` flag) for caught and ignored errors, matched against the code without comments and strings. */
+  swallow?: RegExp[];
   /** Patterns for commented-out code. */
   codeLike: CodeCheck[];
   /** Penalize longer files without any comment. Off for markup and config files. */
@@ -83,6 +85,16 @@ const SINGLE_CHAR = /'(?:\\[^'\n]+|[^\\'\n])'/y;
 const RUST_CHAR = /'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'/uy;
 
 const braces = (max: number): Nesting => ({ kind: "braces", max });
+
+// Swallowed errors. `\s` spans lines, so `catch (e) {\n}` counts too.
+const SWALLOW_CATCH = /\bcatch\s*(?:\([^()]*\)|\|[^|]*\|)?\s*\{\s*\}/g;
+const SWALLOW_JS = [SWALLOW_CATCH, /\.catch\(\s*(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(?:\{\s*\}|null|undefined)\s*\)/g];
+const SWALLOW_PYTHON = [
+  // A catch-all (`except:`, `except Exception as e:`) whose block is only `pass` or `...`. Ignoring one specific error
+  // (`except ImportError: pass` for an optional module) is a decision, not swallowing.
+  /^[ \t]*except(?:[ \t]+\(?(?:Base)?Exception\)?(?:[ \t]+as[ \t]+\w+)?)?[ \t]*:[ \t]*(?:(?:pass|\.\.\.)[ \t]*$|\n(?:[ \t]*\n)*([ \t]+)(?:pass|\.\.\.)[ \t]*$(?!\n(?:[ \t]*\n)*\1\S))/gm,
+];
+const SWALLOW_RUBY = [/\brescue\s+nil\b/g, /^[ \t]*rescue\b[^\n]*\n(?:[ \t]*\n)*[ \t]*end\b/gm];
 
 // Control flow keywords
 const C_CONTROL = ["if", "else", "for", "while", "do", "switch", "try", "catch", "finally"];
@@ -267,19 +279,43 @@ define(["rust"], {
   charLiteral: RUST_CHAR,
   special: rustRawString,
   nesting: braces(6), control: ctl(["if", "else", "for", "while", "loop", "match"]),
-  codeLike: CODE_RUST,
+  swallow: [/\bErr\(\s*_\w*\s*\)\s*=>\s*(?:\{\s*\}|\(\))/g], codeLike: CODE_RUST,
 });
-define(["python"], { name: "Python", lexer: "python", nesting: indent(4, 6), control: CONTROL_PYTHON, codeLike: CODE_PYTHON });
+define(["python"], {
+  name: "Python",
+  lexer: "python",
+  nesting: indent(4, 6),
+  control: CONTROL_PYTHON,
+  swallow: SWALLOW_PYTHON,
+  codeLike: CODE_PYTHON,
+});
 define(["haskell"], { name: "Haskell", lexer: "haskell", nesting: indent(2, 15), codeLike: CODE_HASKELL });
-define(["java"], { name: "Java", ...C_STYLE, strings: [TRIPLE_DQ, DQ], charLiteral: C_CHAR, nesting: braces(6), control: CONTROL_C, codeLike: CODE_JAVA });
-define(["c"], { name: "C", ...C_STYLE, strings: [DQ], charLiteral: C_CHAR, nesting: braces(5), control: CONTROL_C, codeLike: CODE_C });
+define(["java"], {
+  name: "Java",
+  ...C_STYLE,
+  strings: [TRIPLE_DQ, DQ],
+  charLiteral: C_CHAR,
+  nesting: braces(6),
+  control: CONTROL_C,
+  swallow: [SWALLOW_CATCH],
+  codeLike: CODE_JAVA,
+});
+define(["c"], {
+  name: "C",
+  ...C_STYLE,
+  strings: [DQ],
+  charLiteral: C_CHAR,
+  nesting: braces(5),
+  control: CONTROL_C,
+  codeLike: CODE_C,
+});
 define(["cpp", "cuda-cpp", "objective-c", "objective-cpp", "hlsl", "glsl", "shaderlab"], {
   name: "C++ / Objective-C / CUDA / Shader",
   ...C_STYLE,
   strings: [DQ],
   charLiteral: C_CHAR,
   nesting: braces(6), control: CONTROL_C,
-  codeLike: CODE_C,
+  swallow: [SWALLOW_CATCH], codeLike: CODE_C,
 });
 
 // Web
@@ -289,7 +325,7 @@ define(["javascript", "javascriptreact", "typescript", "typescriptreact"], {
   strings: [DQ, SQ, BACKTICK],
   special: jsRegexLiteral,
   nesting: braces(6), control: CONTROL_C,
-  codeLike: CODE_JS,
+  swallow: SWALLOW_JS, codeLike: CODE_JS,
 });
 define(["vue", "svelte", "astro"], {
   name: "Vue / Svelte / Astro",
@@ -337,11 +373,20 @@ define(["php"], {
   line: ["//", "#"],
   strings: [DQ_ML, SQ_ML],
   nesting: braces(6), control: ctl([...C_CONTROL, "foreach", "elseif"]),
-  codeLike: CODE_PHP,
+  swallow: [SWALLOW_CATCH], codeLike: CODE_PHP,
 });
 
 // C-family and JVM
-define(["go"], { name: "Go", ...C_STYLE, strings: [DQ, BACKTICK_RAW], charLiteral: C_CHAR, nesting: braces(5), control: ctl(["if", "else", "for", "switch", "select"]), codeLike: CODE_GO });
+define(["go"], {
+  name: "Go",
+  ...C_STYLE,
+  strings: [DQ, BACKTICK_RAW],
+  charLiteral: C_CHAR,
+  nesting: braces(5),
+  control: ctl(["if", "else", "for", "switch", "select"]),
+  swallow: [/\bif\s+err\s*!=\s*nil\s*\{\s*\}/g],
+  codeLike: CODE_GO,
+});
 define(["csharp"], {
   name: "C#",
   ...C_STYLE,
@@ -349,19 +394,61 @@ define(["csharp"], {
   charLiteral: C_CHAR,
   special: csharpVerbatimString,
   nesting: braces(6), control: ctl([...C_CONTROL, "foreach"]),
-  codeLike: CODE_CSHARP,
+  swallow: [SWALLOW_CATCH], codeLike: CODE_CSHARP,
 });
-define(["kotlin"], { name: "Kotlin", ...C_STYLE_NESTED, strings: [TRIPLE_DQ_RAW, DQ], charLiteral: C_CHAR, nesting: braces(6), control: ctl([...C_CONTROL, "when"]), codeLike: CODE_JVM });
-define(["scala"], { name: "Scala", ...C_STYLE_NESTED, strings: [TRIPLE_DQ_RAW, DQ], charLiteral: SINGLE_CHAR, nesting: braces(6), control: ctl(C_CONTROL, { opener: /\bmatch$/ }), codeLike: CODE_JVM });
-define(["groovy"], { name: "Groovy", ...C_STYLE, strings: [TRIPLE_DQ, TRIPLE_SQ, DQ, SQ], nesting: braces(6), control: CONTROL_C, codeLike: CODE_JVM });
-define(["swift"], { name: "Swift", ...C_STYLE_NESTED, strings: [TRIPLE_DQ, DQ], nesting: braces(6), control: ctl([...C_CONTROL, "guard", "repeat"]), codeLike: CODE_SWIFT });
-define(["dart"], { name: "Dart", ...C_STYLE_NESTED, strings: [TRIPLE_DQ, TRIPLE_SQ, DQ, SQ], nesting: braces(6), control: CONTROL_C, codeLike: [...CODE_JS] });
+define(["kotlin"], {
+  name: "Kotlin",
+  ...C_STYLE_NESTED,
+  strings: [TRIPLE_DQ_RAW, DQ],
+  charLiteral: C_CHAR,
+  nesting: braces(6),
+  control: ctl([...C_CONTROL, "when"]),
+  swallow: [SWALLOW_CATCH],
+  codeLike: CODE_JVM,
+});
+define(["scala"], {
+  name: "Scala",
+  ...C_STYLE_NESTED,
+  strings: [TRIPLE_DQ_RAW, DQ],
+  charLiteral: SINGLE_CHAR,
+  nesting: braces(6),
+  control: ctl(C_CONTROL, { opener: /\bmatch$/ }),
+  swallow: [SWALLOW_CATCH, /\bcatch\s*\{\s*case\s+_\s*(?::\s*[\w.]+\s*)?=>\s*(?:\(\)\s*)?\}/g],
+  codeLike: CODE_JVM,
+});
+define(["groovy"], {
+  name: "Groovy",
+  ...C_STYLE,
+  strings: [TRIPLE_DQ, TRIPLE_SQ, DQ, SQ],
+  nesting: braces(6),
+  control: CONTROL_C,
+  swallow: [SWALLOW_CATCH],
+  codeLike: CODE_JVM,
+});
+define(["swift"], {
+  name: "Swift",
+  ...C_STYLE_NESTED,
+  strings: [TRIPLE_DQ, DQ],
+  nesting: braces(6),
+  control: ctl([...C_CONTROL, "guard", "repeat"]),
+  swallow: [SWALLOW_CATCH],
+  codeLike: CODE_SWIFT,
+});
+define(["dart"], {
+  name: "Dart",
+  ...C_STYLE_NESTED,
+  strings: [TRIPLE_DQ, TRIPLE_SQ, DQ, SQ],
+  nesting: braces(6),
+  control: CONTROL_C,
+  swallow: [SWALLOW_CATCH],
+  codeLike: [...CODE_JS],
+});
 define(["zig", "odin", "v", "gleam", "haxe", "solidity", "verilog", "systemverilog", "d", "apex"], {
   name: "Zig / Odin / V / Gleam / Haxe / Solidity / Verilog / D",
   ...C_STYLE,
   strings: [DQ, SQ],
   nesting: braces(6), control: ctl([...C_CONTROL, "case"]),
-  codeLike: CODE_CLIKE,
+  swallow: [SWALLOW_CATCH], codeLike: CODE_CLIKE,
 });
 define(["proto", "proto3"], { name: "Protocol Buffers", ...C_STYLE, strings: [DQ, SQ], nesting: braces(4), codeLike: CODE_PROTO });
 
@@ -370,7 +457,7 @@ define(["cython", "mojo", "starlark", "bazel", "gdscript"], {
   name: "Cython / Mojo / Starlark / GDScript",
   lexer: "python",
   nesting: indent(4, 6), control: CONTROL_PYTHON,
-  codeLike: CODE_PYTHON,
+  swallow: SWALLOW_PYTHON, codeLike: CODE_PYTHON,
 });
 
 // Haskell-like
@@ -396,9 +483,19 @@ define(["ruby"], {
   block: [{ open: "=begin", close: "\n=end", atLineStart: true }],
   strings: [DQ_ML, SQ_ML],
   nesting: indent(2, 8), control: CONTROL_RUBY,
+  swallow: SWALLOW_RUBY, codeLike: CODE_SCRIPT,
+});
+define(["crystal"], {
+  name: "Crystal",
+  lexer: "generic",
+  line: ["#"],
+  strings: [DQ_ML],
+  charLiteral: SINGLE_CHAR,
+  nesting: indent(2, 8),
+  control: CONTROL_RUBY,
+  swallow: SWALLOW_RUBY,
   codeLike: CODE_SCRIPT,
 });
-define(["crystal"], { name: "Crystal", lexer: "generic", line: ["#"], strings: [DQ_ML], charLiteral: SINGLE_CHAR, nesting: indent(2, 8), control: CONTROL_RUBY, codeLike: CODE_SCRIPT });
 define(["perl", "perl6", "raku"], {
   name: "Perl",
   lexer: "generic",
@@ -413,7 +510,15 @@ define(["perl", "perl6", "raku"], {
   nesting: braces(6), control: ctl([...C_CONTROL, "elsif", "unless", "until", "foreach"]),
   codeLike: CODE_SCRIPT,
 });
-define(["r"], { name: "R", lexer: "generic", line: ["#"], strings: [DQ_ML, SQ_ML, BACKTICK_RAW], nesting: braces(6), control: ctl(["if", "else", "for", "while", "repeat"]), codeLike: CODE_R });
+define(["r"], {
+  name: "R",
+  lexer: "generic",
+  line: ["#"],
+  strings: [DQ_ML, SQ_ML, BACKTICK_RAW],
+  nesting: braces(6),
+  control: ctl(["if", "else", "for", "while", "repeat"]),
+  codeLike: CODE_R,
+});
 define(["julia"], {
   name: "Julia",
   lexer: "generic",
@@ -433,7 +538,7 @@ define(["elixir"], {
   nesting: indent(2, 10), control: ctl(["if", "unless", "else", "cond", "case", "with", "for", "try", "rescue", "catch", "after", "receive"], {
     functions: /^defp?\s+(?<name>[\w!?]+)/,
   }),
-  codeLike: CODE_ELIXIR,
+  swallow: [/\brescue\s+_\w*\s*->\s*(?:nil|:ok)\b/g], codeLike: CODE_ELIXIR,
 });
 define(["nim"], {
   name: "Nim",
@@ -468,7 +573,7 @@ define(["powershell"], {
   block: [{ open: "<#", close: "#>" }],
   strings: [{ open: '"', close: '"', escape: "`", multiline: true }, SQ_RAW_ML],
   nesting: braces(6), control: ctl([...C_CONTROL, "elseif", "foreach", "until"], { ignoreCase: true }),
-  codeLike: CODE_POWERSHELL,
+  swallow: [SWALLOW_CATCH], codeLike: CODE_POWERSHELL,
 });
 define(["makefile", "cmake"], {
   name: "Makefile / CMake",
@@ -514,7 +619,16 @@ define(["sql", "plsql", "mysql", "postgres", "pgsql"], {
   nesting: null,
   codeLike: CODE_SQL,
 });
-define(["lua"], { name: "Lua", lexer: "generic", line: ["--"], strings: [DQ, SQ], special: luaLongBrackets, nesting: indent(2, 10), control: ctl(["if", "elseif", "else", "for", "while", "repeat"], { functions: /^(?:local\s+)?function\s+(?<name>[\w.:]+)|^(?:local\s+)?(?<name2>[\w.]+)\s*=\s*function\b/ }), codeLike: CODE_LUA });
+define(["lua"], {
+  name: "Lua",
+  lexer: "generic",
+  line: ["--"],
+  strings: [DQ, SQ],
+  special: luaLongBrackets,
+  nesting: indent(2, 10),
+  control: ctl(["if", "elseif", "else", "for", "while", "repeat"], { functions: /^(?:local\s+)?function\s+(?<name>[\w.:]+)|^(?:local\s+)?(?<name2>[\w.]+)\s*=\s*function\b/ }),
+  codeLike: CODE_LUA,
+});
 define(["ada", "vhdl"], { name: "Ada / VHDL", lexer: "generic", line: ["--"], strings: [DQ_RAW], nesting: indent(3, 8), control: ctl(["if", "elsif", "else", "for", "while", "loop", "case", "select", "process"], {
     ignoreCase: true,
     functions: /^(?:overriding\s+)?(?:procedure|function)\s+(?<name>\w+)/i,

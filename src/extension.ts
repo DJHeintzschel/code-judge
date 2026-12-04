@@ -18,6 +18,7 @@ interface Config {
   maxLineLength: number;
   maxNesting: number;
   maxFunctionLength: number;
+  maxParameters: number;
   excludedLanguages: string[];
 }
 
@@ -67,6 +68,7 @@ function readConfig(): Config {
     maxLineLength: c.get("maxLineLength"),
     maxNesting: c.get("maxNesting"),
     maxFunctionLength: c.get("maxFunctionLength"),
+    maxParameters: c.get("maxParameters"),
     checkComments: c.get("checkComments"),
   });
   return {
@@ -114,6 +116,7 @@ function judgeText(text: string, doc: vscode.TextDocument, diagnostics: Diagnost
     maxLineLength: cfg.maxLineLength,
     maxNesting: cfg.maxNesting,
     maxFunctionLength: cfg.maxFunctionLength,
+    maxParameters: cfg.maxParameters,
     diagnostics: cfg.useDiagnostics ? diagnostics : [],
   });
 }

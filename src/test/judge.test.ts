@@ -247,6 +247,7 @@ test("sanitizeOptions repairs broken settings", () => {
     maxLineLength: 120,
     maxNesting: 5,
     maxFunctionLength: 150,
+    maxParameters: 5,
     checkComments: true,
   });
   assert.equal(sanitizeOptions({ maxNesting: 0 }).maxNesting, 1);
@@ -315,4 +316,79 @@ test("67 variants count as a new 67 for madeWorse", () => {
   assert.equal(madeWorse(v("x = 1\n"), v("x = 0x43\n")), true);
   assert.equal(madeWorse(v("name = 'six seven'\n"), v("name = 'six seven'\ny = 2\n")), false, "an old variant does not block editing");
   assert.equal(madeWorse(v("year = 1967\n"), v("year = 1967\nmood = 'sechs sieben'\n")), true, "a variant next to an old 67 is new");
+});
+
+const findingsOf = (rule: string, text: string, lang: string, opts = {}) =>
+  judgeSource(text, lang, { checkComments: false, ...opts })
+    .findings.filter((f) => f.rule === rule)
+    .map((f) => `${f.line + 1}: ${f.message}`);
+
+test("too many parameters: more than 5, without self and this, also over several lines", () => {
+  const params = (rule: string, text: string, lang: string) => findingsOf(rule, text, lang);
+  assert.deepEqual(params("too-many-parameters", "function f(a, b, c, d, e) {\n}\n", "javascript"), []);
+  assert.deepEqual(params("too-many-parameters", "function f(a, b, c, d, e, g) {\n}\n", "javascript"), ['1: function "f" has 6 parameters (max 5)']);
+  const ts = "function f(a: Map<K, V>, b = g(1, 2), c: Array<[x, y]>, d?: (p: A, q: B) => void, e = { x: 1, y: 2 }, ...rest: T[]) {\n}\n";
+  assert.deepEqual(params("too-many-parameters", ts, "typescript"), ['1: function "f" has 6 parameters (max 5)'], "commas in generics, defaults and types");
+  assert.deepEqual(params("too-many-parameters", "function C({ a, b, c, d, e, f }) {\n}\n", "javascript"), [], "one destructured parameter");
+  assert.deepEqual(params("too-many-parameters", "const h = async (a, b, c, d, e, f, g) => {\n};\n", "javascript"), ['1: function "h" has 7 parameters (max 5)']);
+  assert.deepEqual(params("too-many-parameters", "impl A {\n  fn m(&mut self, a: u8, b: u8, c: u8, d: u8, e: u8) {\n  }\n}\n", "rust"), []);
+  assert.deepEqual(params("too-many-parameters", "func (r *R) Load(a, b, c, d, e, f int) error {\n}\n", "go"), ['1: function "Load" has 6 parameters (max 5)']);
+  const py = "class A:\n    def f(\n        self,\n        a,\n        b,\n        *,\n        c,\n        d,\n        e,\n        g=1,\n    ):\n        pass\n";
+  assert.deepEqual(params("too-many-parameters", py, "python"), ['2: function "f" has 6 parameters (max 5)']);
+  const points = judgeSource("function f(a, b, c, d, e, f, g, h) {\n}\n", "javascript").totals.find((t) => t.rule === "too-many-parameters")?.points;
+  assert.equal(points, 3, "one point per extra parameter");
+  assert.deepEqual(findingsOf("too-many-parameters", "function f(a, b, c) {\n}\n", "javascript", { maxParameters: 2 }), ['1: function "f" has 3 parameters (max 2)']);
+});
+
+test("swallowed errors: empty catch blocks and their relatives", () => {
+  const swallowed = (text: string, lang: string) => findingsOf("swallowed-error", text, lang).map((f) => f.replace(/^\d+: /, ""));
+  assert.deepEqual(swallowed("try {\n  x();\n} catch (e) {\n}\n", "javascript"), ['error swallowed: "catch (e) { }"']);
+  assert.deepEqual(swallowed("try {\n  x();\n} catch {\n  // Already gone.\n}\n", "javascript"), [], "a comment explains the decision");
+  assert.deepEqual(swallowed("try:\n    x()\nexcept Exception:\n    pass  # best effort\n", "python"), []);
+  assert.deepEqual(swallowed("try {\n  x();\n} catch (e) {\n  log(e);\n}\n", "javascript"), []);
+  assert.deepEqual(swallowed("p.catch(() => {});\nq.catch((e) => null);\nr.catch(handle);\n", "javascript").length, 2);
+  assert.deepEqual(swallowed("try { x(); } catch (IOException | X e) {}\n", "java").length, 1);
+  assert.deepEqual(swallowed("if err != nil {\n}\nif err != nil {\n  return err\n}\n", "go").length, 1);
+  assert.deepEqual(swallowed("match r {\n  Ok(v) => v,\n  Err(_) => {}\n}\n", "rust").length, 1);
+  assert.deepEqual(swallowed("x = foo rescue nil\nbegin\n  y\nrescue => e\nend\n", "ruby").length, 2);
+  assert.equal(findingsOf("swallowed-error", 'const s = "catch (e) {}";\n', "javascript").length, 0, "strings are ignored");
+});
+
+test("swallowed errors in Python: only catch-alls with nothing but pass", () => {
+  const py = [
+    "try:\n    x()\nexcept Exception:\n    pass",
+    "try:\n    y()\nexcept: pass",
+    "try:\n    z()\nexcept Exception as e:\n    ...",
+    "try:\n    import optional\nexcept ImportError:\n    pass",
+    "try:\n    w()\nexcept Exception:\n    pass\n    log()",
+  ].join("\n");
+  assert.deepEqual(findingsOf("swallowed-error", py, "python").map((f) => f.split(":")[0]), ["3", "7", "10"]);
+});
+
+test("linter suppressions: comments at their start, attributes and annotations in code", () => {
+  const suppressed = (text: string, lang: string) => findingsOf("linter-suppression", text, lang).map((f) => f.split(":")[0]);
+  assert.deepEqual(suppressed("// @ts-ignore\nconst a = 1; // eslint-disable-line\n/* istanbul ignore next */\n// this mentions @ts-ignore in prose\n/** @ts-ignore in a doc comment */\n", "typescript"), ["1", "2", "3"]);
+  assert.deepEqual(suppressed("import os  # noqa: F401\nx = y  # type: ignore[attr]\n# pylint: disable=invalid-name\n", "python"), ["1", "2", "3"]);
+  assert.deepEqual(suppressed("#[allow(dead_code)]\nfn f() {}\n#![allow(clippy::all)]\n", "rust"), ["1", "3"]);
+  assert.deepEqual(suppressed('@SuppressWarnings("unchecked")\nvoid f() {}\n', "java"), ["1"]);
+  assert.deepEqual(suppressed('const s = "// @ts-ignore";\n', "typescript"), [], "strings are ignored");
+});
+
+test("duplicate code: 6 copied lines, whatever the indentation", () => {
+  const block = [
+    "const total = items.reduce((sum, item) => sum + item.price, 0);",
+    "const tax = total * 0.19;",
+    "const shipping = total > 50 ? 0 : 4.99;",
+    "const discount = user.isPremium ? total * 0.1 : 0;",
+    "const final = total + tax + shipping - discount;",
+    "console.log(final);",
+  ];
+  const indented = (indent: string) => block.map((l) => indent + l).join("\n");
+  const src = `function a() {\n${indented("  ")}\n}\nfunction b() {\n${indented("    ")}\n  return 1;\n}\n`;
+  assert.deepEqual(findingsOf("duplicate-code", src, "javascript"), ["10: copy-paste: 6 lines are the same as from line 2"]);
+  const five = `function a() {\n${indented("  ").split("\n").slice(0, 5).join("\n")}\n}\nfunction b() {\n${indented("  ").split("\n").slice(0, 5).join("\n")}\n}\n`;
+  assert.deepEqual(findingsOf("duplicate-code", five, "javascript"), [], "5 lines are not enough");
+  assert.deepEqual(findingsOf("duplicate-code", "x++;\ny++;\nz++;\n".repeat(6), "javascript"), [], "short lines are not enough");
+  const cases = "switch (c) {\n" + Array.from({ length: 10 }, (_, i) => `  case ${i} /* Digit${i} */:`).join("\n") + "\n    break;\n}\n";
+  assert.deepEqual(findingsOf("duplicate-code", cases + cases, "javascript"), [], "case labels are not copied code");
 });

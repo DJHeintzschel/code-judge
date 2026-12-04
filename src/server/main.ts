@@ -42,6 +42,7 @@ interface Settings {
   maxLineLength: number;
   maxNesting: number;
   maxFunctionLength: number;
+  maxParameters: number;
   countdownSeconds: number;
   excludedLanguages: string[];
   /** Open the big "this code is ass" page in the browser. */
@@ -60,6 +61,7 @@ const DEFAULTS: Settings = {
   maxLineLength: 120,
   maxNesting: 5,
   maxFunctionLength: 150,
+  maxParameters: 5,
   countdownSeconds: 4,
   excludedLanguages: [],
   openScreen: true,
@@ -167,6 +169,7 @@ function judgeText(text: string, doc: TextDocument): Verdict | undefined {
     maxLineLength: settings.maxLineLength,
     maxNesting: settings.maxNesting,
     maxFunctionLength: settings.maxFunctionLength,
+    maxParameters: settings.maxParameters,
   });
 }
 

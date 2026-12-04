@@ -1,5 +1,6 @@
 import { ControlFlow, LanguageSpec, getSpec } from "./languages";
 import { Comment, lexWithSpec } from "./lexer";
+import { checkDuplicates, checkSuppressions, checkSwallowedErrors } from "./smells";
 
 export type RuleId =
   | "sixty-seven"
@@ -9,6 +10,10 @@ export type RuleId =
   | "deep-nesting"
   | "nested-control-flow"
   | "long-function"
+  | "too-many-parameters"
+  | "swallowed-error"
+  | "linter-suppression"
+  | "duplicate-code"
   | "mixed-indentation"
   | "long-file"
   | "todo-comment"
@@ -35,6 +40,11 @@ export const RULES: Record<RuleId, RuleSpec> = {
   "nested-control-flow": { points: 1, cap: 10 },
   /** Per started 50 lines of code over `maxFunctionLength`. */
   "long-function": { points: 2, cap: 6 },
+  /** Per parameter over `maxParameters`. */
+  "too-many-parameters": { points: 1, cap: 5 },
+  "swallowed-error": { points: 2, cap: 6 },
+  "linter-suppression": { points: 1, cap: 5 },
+  "duplicate-code": { points: 2, cap: 6 },
   "mixed-indentation": { points: 2, cap: 2 },
   "long-file": { points: 3, cap: 3 },
   "todo-comment": { points: 1, cap: 5 },
@@ -99,6 +109,7 @@ export function sanitizeOptions(raw: {
   maxLineLength?: unknown;
   maxNesting?: unknown;
   maxFunctionLength?: unknown;
+  maxParameters?: unknown;
   checkComments?: unknown;
 }): Omit<JudgeOptions, "diagnostics"> {
   const num = (v: unknown, fallback: number, min: number, max: number) =>
@@ -108,6 +119,7 @@ export function sanitizeOptions(raw: {
     maxLineLength: num(raw.maxLineLength, DEFAULT_OPTIONS.maxLineLength, 20, 10000),
     maxNesting: Math.round(num(raw.maxNesting, DEFAULT_OPTIONS.maxNesting, 1, 50)),
     maxFunctionLength: Math.round(num(raw.maxFunctionLength, DEFAULT_OPTIONS.maxFunctionLength, 10, 100000)),
+    maxParameters: Math.round(num(raw.maxParameters, DEFAULT_OPTIONS.maxParameters, 1, 100)),
     checkComments: typeof raw.checkComments === "boolean" ? raw.checkComments : DEFAULT_OPTIONS.checkComments,
   };
 }
@@ -123,6 +135,8 @@ export interface JudgeOptions {
   maxNesting: number;
   /** Functions with more lines of code than this (blank lines and comments do not count) are penalized. */
   maxFunctionLength: number;
+  /** Functions with more parameters than this are penalized (`self` and `this` do not count). */
+  maxParameters: number;
   /** Diagnostics from language extensions. */
   diagnostics: DiagnosticInfo[];
 }
@@ -133,6 +147,7 @@ export const DEFAULT_OPTIONS: JudgeOptions = {
   maxLineLength: 120,
   maxNesting: 5,
   maxFunctionLength: 150,
+  maxParameters: 5,
   diagnostics: [],
 };
 
@@ -349,21 +364,60 @@ const NOT_A_NAME = new Set(["function", "fn", "func", "fun", "def", "sub", "proc
  * Tells whether a block header starts a function: `function f(x)`, `fn f() -> T`, `int main(void)`, `void m() throws E`,
  * `async load(id)`, `const f = (x) =>`.
  *
- * @returns The function's name ("anonymous" for lambdas), or undefined if the header is not a function.
+ * @returns The function's name ("anonymous" for lambdas) and its number of parameters, or undefined if the header is
+ *   not a function.
  */
-function functionName(header: string, control: ControlFlow): string | undefined {
+function functionHeader(header: string, control: ControlFlow): FunctionInfo | undefined {
   if (controlKeyword(header, control)) return undefined;
   const beforeArgs = header.split("(")[0];
   if (NOT_A_FUNCTION.test(beforeArgs)) return undefined;
   if (/=>\s*$/.test(header)) {
     const assigned = /([\w$]+)\s*[:=]\s*(?:async\s*)?(?:\([^]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*$/.exec(header);
-    return assigned ? assigned[1] : "anonymous";
+    const paren = header.indexOf("(", assigned ? assigned.index + assigned[1].length : 0);
+    return { name: assigned ? assigned[1] : "anonymous", parameters: paren === -1 ? 1 : countParameters(header, paren) };
   }
   if (!FUNCTION_KEYWORD.test(` ${header}`) && !CALL_SHAPED.test(header)) return undefined;
   for (const m of header.matchAll(/([A-Za-z_$~][\w$]*)\s*(?:<[^()]*>)?\s*\(/g)) {
-    if (!NOT_A_NAME.has(m[1])) return m[1];
+    if (!NOT_A_NAME.has(m[1])) return { name: m[1], parameters: countParameters(header, m.index + m[0].length - 1) };
   }
-  return /(?:fn|func|fun|def|sub|proc)\s+([\w$]+)/.exec(header)?.[1] ?? "anonymous";
+  const name = /(?:fn|func|fun|def|sub|proc)\s+([\w$]+)/.exec(header)?.[1] ?? "anonymous";
+  return { name, parameters: 0 };
+}
+
+interface FunctionInfo {
+  name: string;
+  parameters: number;
+}
+
+/** `self`, `this`, Python's `*` and `/` markers and C's `void` are not parameters. */
+const NOT_A_PARAMETER = /^(?:&?\s*(?:'\w+\s+)?(?:mut\s+)?self\b.*|cls|this\b.*|\*|\/|void)$/;
+
+/**
+ * Counts the parameters in the brackets that open at `open`: top-level commas, ignoring commas in default values,
+ * generics and nested brackets (`f(a: Map<K, V>, b = g(1, 2))` has 2).
+ */
+function countParameters(text: string, open: number): number {
+  const params: string[] = [];
+  let depth = 0;
+  let angle = 0;
+  let current = "";
+  for (let i = open + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth === 0) break;
+      depth--;
+    } else if (ch === "<" && /[\w$]/.test(text[i - 1] ?? "")) angle++;
+    else if (ch === ">" && angle > 0 && text[i - 1] !== "=" && text[i - 1] !== "-") angle--;
+    else if (ch === "," && depth === 0 && angle === 0) {
+      params.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  params.push(current);
+  return params.map((p) => p.trim()).filter((p) => p && !NOT_A_PARAMETER.test(p)).length;
 }
 
 /** Further branches of a structure that is already counted: an `if` with an `else` costs once. */
@@ -373,6 +427,7 @@ const BRANCHES = new Set(["else", "elif", "elsif", "elseif", "catch", "except", 
 interface StructureLimits {
   maxNesting: number;
   maxFunctionLength: number;
+  maxParameters: number;
 }
 
 /**
@@ -399,6 +454,13 @@ class StructureFindings {
     this.findings.push({ rule: "nested-control-flow", line, weight: depth - max, message: `"${keyword}" nested ${depth} levels deep (max ${max})` });
   }
 
+  /** A function with `count` parameters starts on line `line`. */
+  functionStarted(name: string, line: number, count: number): void {
+    const max = this.limits.maxParameters;
+    if (count <= max) return;
+    this.findings.push({ rule: "too-many-parameters", line, weight: count - max, message: `function "${name}" has ${count} parameters (max ${max})` });
+  }
+
   /** A function declared on line `line` ended; its body is the lines `[bodyStart, bodyEnd)`. */
   functionEnded(name: string, line: number, bodyStart: number, bodyEnd: number): void {
     const max = this.limits.maxFunctionLength;
@@ -419,7 +481,12 @@ const FUNCTION_LENGTH_STEP = 50;
 
 /** Brace languages: every `{` whose header is `if`, `for`, ... opens a control level; function blocks are measured. */
 function checkStructureBraces(codeLines: string[], out: StructureFindings, control: ControlFlow): void {
-  const stack: Array<{ control: boolean; fn?: { name: string; line: number; open: number } }> = [];
+  const stack: Array<{
+    control: boolean;
+    fn?: { name: string; line: number; open: number };
+    /** For a `{` inside open brackets (`f({ a, b }) {`, `xs.map((x) => {`): the statement it belongs to continues after `}`. */
+    outer?: { header: string; line: number };
+  }> = [];
   let depth = 0;
   let header = "";
   let headerLine = 0;
@@ -427,14 +494,24 @@ function checkStructureBraces(codeLines: string[], out: StructureFindings, contr
     for (const ch of code) {
       if (ch === "{") {
         const parts = statementParts(header, headerLine);
-        const ctl = parts && findHeader(parts, (text) => controlKeyword(text, control));
-        const fn = parts && !ctl ? findHeader(parts, (text) => functionName(text, control)) : undefined;
-        stack.push({ control: ctl !== undefined, fn: fn && { name: fn.found, line: fn.line, open: i } });
-        if (ctl) out.nestedControl(ctl.found, ctl.line, ++depth);
+        if (!parts) {
+          stack.push({ control: false, outer: { header: header + "{", line: headerLine } });
+        } else {
+          const ctl = findHeader(parts, (text) => controlKeyword(text, control));
+          const fn = ctl ? undefined : findHeader(parts, (text) => functionHeader(text, control));
+          if (fn) out.functionStarted(fn.found.name, fn.line, fn.found.parameters);
+          stack.push({ control: ctl !== undefined, fn: fn && { name: fn.found.name, line: fn.line, open: i } });
+          if (ctl) out.nestedControl(ctl.found, ctl.line, ++depth);
+        }
       } else if (ch === "}") {
         const block = stack.pop();
         if (block?.control) depth--;
         if (block?.fn) out.functionEnded(block.fn.name, block.fn.line, block.fn.open + 1, i);
+        if (block?.outer) {
+          header = block.outer.header + "}";
+          headerLine = block.outer.line;
+          continue;
+        }
       } else {
         header += ch;
         continue;
@@ -457,6 +534,8 @@ function checkStructureIndent(rawLines: string[], codeLines: string[], out: Stru
   };
   const [opening, closing] = control.bracesAreBlocks ? ["([", ")]"] : ["([{", ")]}"];
   let bracketDepth = 0;
+  // A function header whose parameter list may continue on the next lines.
+  let header: { name: string; line: number; text: string } | undefined;
   codeLines.forEach((code, i) => {
     if (bracketDepth === 0 && startsWithCode(rawLines[i], code)) {
       const indent = indentColumns(leadingWhitespace(code));
@@ -467,8 +546,19 @@ function checkStructureIndent(rawLines: string[], codeLines: string[], out: Stru
       const fn = !keyword && control.functions?.exec(text);
       const name = fn ? (fn.groups?.name ?? fn.groups?.name2 ?? "anonymous") : undefined;
       open.push({ indent, control: keyword !== undefined, fn: name ? { name, line: i } : undefined });
+      if (name && fn) header = { name, line: i, text: text.slice(fn.index + fn[0].length) };
+    } else if (header) {
+      header.text += "\n" + code;
     }
     bracketDepth = Math.max(0, bracketDepth + countBrackets(code, opening, closing));
+    if (header && bracketDepth === 0) {
+      const paren = header.text.indexOf("(");
+      const before = paren === -1 ? "" : header.text.slice(0, paren);
+      if (paren !== -1 && /^\s*(?:[:=]\s*(?:function\s*)?)?$/.test(before)) {
+        out.functionStarted(header.name, header.line, countParameters(header.text, paren));
+      }
+      header = undefined;
+    }
   });
   while (open.length > 0) close(open.pop()!, codeLines.length);
 }
@@ -476,6 +566,7 @@ function checkStructureIndent(rawLines: string[], codeLines: string[], out: Stru
 function checkStructure(rawLines: string[], codeLines: string[], spec: LanguageSpec, limits: StructureLimits, findings: Finding[]): void {
   if (!spec.nesting) return;
   if (!spec.control) return checkBlockDepth(rawLines, codeLines, spec, findings);
+  checkDuplicates(rawLines, codeLines, findings);
   const out = new StructureFindings(codeLines, spec.control, limits, findings);
   if (spec.nesting.kind === "braces") checkStructureBraces(codeLines, out, spec.control);
   else checkStructureIndent(rawLines, codeLines, out, spec.control);
@@ -547,6 +638,8 @@ export function judgeSource(text: string, languageId: string, options: Partial<J
   }
   checkLongLines(rawLines.map((l) => l.replace(/\r$/, "")), opts.maxLineLength, findings);
   checkStructure(rawLines, codeLines, spec, opts, findings);
+  checkSwallowedErrors(text, code, spec, findings);
+  checkSuppressions(comments, codeLines, findings);
   checkIndentation(rawLines, codeLines, findings);
   if (rawLines.length > MAX_FILE_LINES) {
     findings.push({ rule: "long-file", line: MAX_FILE_LINES, message: `file has ${rawLines.length} lines (max ${MAX_FILE_LINES})` });

@@ -65,6 +65,7 @@ In Zed's `settings.json`:
         "maxLineLength": 120,
         "maxNesting": 5,
         "maxFunctionLength": 150,
+        "maxParameters": 5,
         "countdownSeconds": 4,
         "excludedLanguages": [],
         "openScreen": true,
@@ -81,6 +82,7 @@ In Zed's `settings.json`:
 | `enabled` | `true` | `false` behaves like `"messageOnly"` |
 | `maxNesting` | `5` | How deep control flow (`if`, `for`, `while`, ...) may be nested before it costs points |
 | `maxFunctionLength` | `150` | Lines of code a function may have (blank lines and comments do not count) |
+| `maxParameters` | `5` | Parameters a function may have (`self` and `this` do not count) |
 | `instantSixtySeven` | `true` | Terminate as soon as 67 is typed |
 | `judgeOnSave` | `true` | Judge on save (auto save is ignored) |
 | `countdownSeconds` | `4` | Time between the verdict and terminating Zed |
