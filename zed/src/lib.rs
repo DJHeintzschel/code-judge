@@ -35,9 +35,15 @@ impl CodeJudge {
         }
 
         if !is_file(&file) {
-            zed::set_language_server_installation_status(id, &LanguageServerInstallationStatus::Downloading);
+            zed::set_language_server_installation_status(
+                id,
+                &LanguageServerInstallationStatus::Downloading,
+            );
             if let Err(err) = download(&file) {
-                zed::set_language_server_installation_status(id, &LanguageServerInstallationStatus::Failed(err.clone()));
+                zed::set_language_server_installation_status(
+                    id,
+                    &LanguageServerInstallationStatus::Failed(err.clone()),
+                );
                 return Err(err);
             }
             remove_old_versions(&file);
@@ -63,15 +69,22 @@ fn download(file: &str) -> Result<()> {
 
     let partial = format!("{file}.download");
     let _ = fs::remove_file(&partial);
-    zed::download_file(&asset.download_url, &partial, DownloadedFileType::Uncompressed)
-        .map_err(|err| format!("failed to download the Code Judge server: {err}"))?;
-    fs::rename(&partial, file).map_err(|err| format!("failed to store the Code Judge server: {err}"))?;
+    zed::download_file(
+        &asset.download_url,
+        &partial,
+        DownloadedFileType::Uncompressed,
+    )
+    .map_err(|err| format!("failed to download the Code Judge server: {err}"))?;
+    fs::rename(&partial, file)
+        .map_err(|err| format!("failed to store the Code Judge server: {err}"))?;
     Ok(())
 }
 
 /// Deletes servers of other versions (and leftovers of failed downloads) from the work directory.
 fn remove_old_versions(current: &str) {
-    let Ok(entries) = fs::read_dir(".") else { return };
+    let Ok(entries) = fs::read_dir(".") else {
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -82,7 +95,9 @@ fn remove_old_versions(current: &str) {
 }
 
 fn is_file(path: &str) -> bool {
-    fs::metadata(path).map(|meta| meta.is_file()).unwrap_or(false)
+    fs::metadata(path)
+        .map(|meta| meta.is_file())
+        .unwrap_or(false)
 }
 
 impl zed::Extension for CodeJudge {
@@ -95,16 +110,21 @@ impl zed::Extension for CodeJudge {
         language_server_id: &LanguageServerId,
         worktree: &zed::Worktree,
     ) -> Result<zed::Command> {
-        // Development: `"lsp": { "code-judge": { "binary": { "path": "node", "arguments": [".../code-judge-server.js", "--stdio"] } } }`
-        // runs a local build instead of the released server.
+        // Development: a binary in the settings runs a local build instead of the released server:
+        // "lsp": { "code-judge": { "binary": {
+        //     "path": "node", "arguments": ["<path>/code-judge-server.js", "--stdio"] } } }
         let binary = LspSettings::for_worktree(language_server_id.as_ref(), worktree)
             .ok()
             .and_then(|settings| settings.binary);
-        if let Some((path, binary)) = binary.and_then(|binary| Some((binary.path.clone()?, binary))) {
+        if let Some((path, binary)) = binary.and_then(|binary| Some((binary.path.clone()?, binary)))
+        {
             return Ok(zed::Command {
                 command: path,
                 args: binary.arguments.unwrap_or_default(),
-                env: binary.env.map(|env| env.into_iter().collect()).unwrap_or_default(),
+                env: binary
+                    .env
+                    .map(|env| env.into_iter().collect())
+                    .unwrap_or_default(),
             });
         }
 
@@ -121,9 +141,11 @@ impl zed::Extension for CodeJudge {
         worktree: &zed::Worktree,
     ) -> Result<Option<zed::serde_json::Value>> {
         // Settings from `"lsp": { "code-judge": { "initialization_options": { ... } } }`.
-        Ok(LspSettings::for_worktree(language_server_id.as_ref(), worktree)
-            .ok()
-            .and_then(|settings| settings.initialization_options))
+        Ok(
+            LspSettings::for_worktree(language_server_id.as_ref(), worktree)
+                .ok()
+                .and_then(|settings| settings.initialization_options),
+        )
     }
 }
 
