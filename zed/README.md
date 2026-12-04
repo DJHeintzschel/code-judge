@@ -63,6 +63,7 @@ In Zed's `settings.json`:
         "maxScore": 10,
         "checkComments": true,
         "maxLineLength": 120,
+        "maxNesting": 5,
         "countdownSeconds": 4,
         "excludedLanguages": [],
         "openScreen": true,
@@ -77,6 +78,7 @@ In Zed's `settings.json`:
 |---|---|---|
 | `action` | `"quit"` | `"messageOnly"` only shows diagnostics and the verdict (once per file), never closes Zed |
 | `enabled` | `true` | `false` behaves like `"messageOnly"` |
+| `maxNesting` | `5` | How deep control flow (`if`, `for`, `while`, ...) may be nested before it costs points |
 | `instantSixtySeven` | `true` | Terminate as soon as 67 is typed |
 | `judgeOnSave` | `true` | Judge on save (auto save is ignored) |
 | `countdownSeconds` | `4` | Time between the verdict and terminating Zed |

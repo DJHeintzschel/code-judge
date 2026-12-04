@@ -40,6 +40,7 @@ interface Settings {
   maxScore: number;
   checkComments: boolean;
   maxLineLength: number;
+  maxNesting: number;
   countdownSeconds: number;
   excludedLanguages: string[];
   /** Open the big "this code is ass" page in the browser. */
@@ -56,6 +57,7 @@ const DEFAULTS: Settings = {
   maxScore: 10,
   checkComments: true,
   maxLineLength: 120,
+  maxNesting: 5,
   countdownSeconds: 4,
   excludedLanguages: [],
   openScreen: true,
@@ -161,6 +163,7 @@ function judgeText(text: string, doc: TextDocument): Verdict | undefined {
     maxScore: settings.maxScore,
     checkComments: settings.checkComments,
     maxLineLength: settings.maxLineLength,
+    maxNesting: settings.maxNesting,
   });
 }
 
@@ -170,7 +173,7 @@ function fullRange(doc: TextDocument) {
 
 function severityOf(finding: Finding): DiagnosticSeverity {
   if (RULES[finding.rule].fatal) return DiagnosticSeverity.Error;
-  return RULES[finding.rule].points >= 2 ? DiagnosticSeverity.Warning : DiagnosticSeverity.Information;
+  return RULES[finding.rule].points * (finding.weight ?? 1) >= 2 ? DiagnosticSeverity.Warning : DiagnosticSeverity.Information;
 }
 
 function publishDiagnostics(doc: TextDocument): void {

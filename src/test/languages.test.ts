@@ -97,12 +97,53 @@ test("comment rules work for new languages", () => {
   assert.ok(judgeSource("// fmt.Println(x)\nfunc main() {}", "go").findings.some((f) => f.rule === "commented-out-code"));
 });
 
-test("deep nesting uses braces for JavaScript and indentation for Ruby", () => {
-  const js = "function f() {\n" + "{\n".repeat(6) + "x();\n" + "}\n".repeat(7);
-  assert.ok(judgeSource(js, "javascript").findings.some((f) => f.rule === "deep-nesting"));
-  const rb = Array.from({ length: 10 }, (_, i) => " ".repeat(2 * i) + "if x").join("\n") + "\n";
-  assert.ok(judgeSource(rb, "ruby").findings.some((f) => f.rule === "deep-nesting"));
-  assert.ok(!judgeSource("a:\n" + "  b:\n".repeat(12), "yaml").findings.some((f) => f.rule === "deep-nesting"));
+const nestRules = (src: string, id: string) =>
+  judgeSource(src, id, { checkComments: false }).findings.filter((f) => f.rule.includes("nest")).map((f) => `${f.rule} ${f.line + 1}`);
+
+test("nested control flow: braces for JavaScript, indentation for Ruby", () => {
+  const js = "function f() {\n" + "if (a) {\n".repeat(6) + "x();\n" + "}\n".repeat(7);
+  assert.deepEqual(nestRules(js, "javascript"), ["nested-control-flow 7"]);
+  assert.deepEqual(nestRules("function f() {\n" + "{\n".repeat(8) + "x();\n" + "}\n".repeat(9), "javascript"), [], "bare blocks are not control flow");
+  const rb = Array.from({ length: 6 }, (_, i) => " ".repeat(2 * i) + "if x").join("\n") + "\n";
+  assert.deepEqual(nestRules(rb, "ruby"), ["nested-control-flow 6"]);
+  assert.deepEqual(nestRules("a:\n" + "  b:\n".repeat(12), "yaml"), []);
+});
+
+test("nested control flow: Ruby blocks and case/when, but not DSL blocks", () => {
+  const rb = [
+    "def f",
+    "  items.each do |x|",
+    "    if x",
+    "      3.times do",
+    "        while y",
+    "          case z",
+    "          when 1",
+    "            unless q",
+    "              foo",
+    "            end",
+    "          end",
+    "        end",
+    "      end",
+    "    end",
+    "  end",
+    "end",
+  ].join("\n");
+  assert.deepEqual(nestRules(rb, "ruby"), ["nested-control-flow 8"]);
+  const rspec = "describe 'x' do\n  context 'y' do\n    it 'z' do\n      if a\n        if b\n          if c\n            d\n          end\n        end\n      end\n    end\n  end\nend\n";
+  assert.deepEqual(nestRules(rspec, "ruby"), []);
+});
+
+test("nested control flow: shell functions use braces, keywords in any case for Visual Basic", () => {
+  const sh = "f() {\n  for x in a; do\n    if [ x ]; then\n      while true; do\n        case $x in\n          a)\n            if y; then\n              if z; then\n                echo\n              fi\n            fi\n            ;;\n        esac\n      done\n    fi\n  done\n}\n";
+  assert.deepEqual(nestRules(sh, "shellscript"), ["nested-control-flow 8"]);
+  const vb = ["If a Then", "For i = 1 To 3", "While b", "Select Case x", "If c Then", "IF d THEN"].map((h, i) => "    ".repeat(i) + h).join("\n") + "\n";
+  assert.deepEqual(nestRules(vb, "vb"), ["nested-control-flow 6"]);
+});
+
+test("languages without control flow keywords keep the plain block depth", () => {
+  const hs = "f x =\n" + Array.from({ length: 16 }, (_, i) => "  ".repeat(i + 1) + "g").join("\n") + "\n";
+  assert.deepEqual(nestRules(hs, "haskell"), ["deep-nesting 17"]);
+  assert.deepEqual(nestRules("a {\n b {\n  c {\n   d {\n    e {\n     color: red;\n    }\n   }\n  }\n }\n}\n", "css"), ["deep-nesting 6"]);
 });
 
 test("config and markup files do not need comments", () => {

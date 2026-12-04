@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Changed: nesting now counts only control flow (`if`, `for`, `while`, `switch`, `try`, `match`, ...). Functions, classes, lambdas and object literals in between no longer add a level, and `else`, `elif` and `catch` belong to their `if` or `try`. From the 6th level on (setting `maxNesting`, default 5), every level costs one point more than the one before, up to 10 points: nine levels deep is ass on its own. Before, any `{ }` block counted, from the 7th level on and with at most 5 points.
+- Languages without control flow keywords (Haskell, Elm, OCaml, F#, Erlang, Pascal, CSS, ...) keep the old block depth rule.
+
 ## 0.1.1
 
 Safety release: nothing should go wrong beyond what Code Judge is supposed to do. And more 67.

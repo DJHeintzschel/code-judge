@@ -111,6 +111,13 @@
           "minimum": 40,
           "description": "Lines longer than this are penalized."
         },
+        "codeJudge.maxNesting": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Control flow (if, for, while, switch, try, ...) nested deeper than this is penalized: 1 point for the first level over the limit, 2 for the next, and so on."
+        },
         "codeJudge.excludedLanguages": {
           "type": "array",
           "items": {

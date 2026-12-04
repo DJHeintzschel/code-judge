@@ -80,13 +80,93 @@ test("diagnostics add up to an ass verdict", () => {
   assert.equal(verdict.isAss, true);
 });
 
-test("deep nesting in C is detected, Python continuation lines are not", () => {
-  const c = "void f() {\n" + "{\n".repeat(6) + "x();\n" + "}\n".repeat(7);
-  assert.ok(rules(c, "c").includes("deep-nesting"));
-  const py = "result = call(\n" + " ".repeat(40) + "argument,\n)\n";
-  assert.ok(!rules(py, "python").includes("deep-nesting"));
-  const deepPy = Array.from({ length: 8 }, (_, i) => " ".repeat(4 * i) + "if x:").join("\n") + "\n" + " ".repeat(32) + "pass\n";
-  assert.ok(rules(deepPy, "python").includes("deep-nesting"));
+/** `n` nested blocks in a function, each opened by `header(i)`. */
+const nestedC = (n: number, header: (i: number) => string = () => "if (a) {") =>
+  "void f() {\n" + Array.from({ length: n }, (_, i) => header(i)).join("\n") + "\nx();\n" + "}\n".repeat(n + 1);
+const nestedFindings = (text: string, lang: string, opts = {}) =>
+  judgeSource(text, lang, { checkComments: false, ...opts }).findings.filter((f) => f.rule === "nested-control-flow");
+const nestedPoints = (text: string, lang: string, opts = {}) =>
+  judgeSource(text, lang, { checkComments: false, ...opts }).totals.find((t) => t.rule === "nested-control-flow")?.points ?? 0;
+
+test("nested control flow: 5 levels are fine, every level beyond costs one point more", () => {
+  assert.equal(nestedPoints(nestedC(5), "c"), 0);
+  assert.equal(nestedPoints(nestedC(6), "c"), 1);
+  assert.equal(nestedPoints(nestedC(7), "c"), 1 + 2);
+  assert.equal(nestedPoints(nestedC(8), "c"), 1 + 2 + 3);
+  const tooDeep = judgeSource(nestedC(10), "c", { checkComments: false });
+  assert.equal(tooDeep.totals.find((t) => t.rule === "nested-control-flow")?.points, 10, "capped at 10");
+  assert.equal(tooDeep.isAss, true, "deep enough nesting alone is ass");
+  const [finding] = nestedFindings(nestedC(6), "c");
+  assert.equal(finding.line, 6);
+  assert.equal(finding.message, '"if" nested 6 levels deep (max 5)');
+});
+
+test("nested control flow: all kinds of control structures count", () => {
+  const kinds = ["for (;;) {", "while (a) {", "do {", "switch (a) {", "try {", "if (a) {"];
+  assert.equal(nestedPoints(nestedC(6, (i) => kinds[i]), "c"), 1);
+});
+
+test("nested control flow: functions, classes, objects and lambdas do not count", () => {
+  const js = [
+    "class A {",
+    "  m() {",
+    "    const o = { a: { b: { c: { d: { e: 1 } } } } };",
+    "    arr.forEach((x) => {",
+    "      list.map((y) => {",
+    "        if (y) {",
+    "          if (xs.some((z) => {",
+    "            return z;",
+    "          })) {",
+    "            call(function () {",
+    "              go();",
+    "            });",
+    "          }",
+    "        }",
+    "      });",
+    "    });",
+    "  }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(nestedFindings(js, "javascript"), []);
+});
+
+test("nested control flow: else, else if and catch belong to their if and try", () => {
+  const branches = "if (b) {\n} else if (c) {\n} else {\n}\ntry {\n} catch (e) {\n} finally {\n}";
+  assert.equal(nestedPoints(nestedC(5, (i) => (i === 4 ? "if (a) {\n" + branches : "if (a) {")), "javascript"), 2, "one if and one try at depth 6");
+  const chain = "function f() {\n  if (a) {\n" + "  } else if (b) {\n".repeat(10) + "  }\n}\n";
+  assert.deepEqual(nestedFindings(chain, "javascript"), []);
+});
+
+test("nested control flow: brace styles and headers of different languages", () => {
+  const allman = "void f()\n{\n" + Array.from({ length: 6 }, () => "if (a)\n{").join("\n") + "\nx();\n" + "}\n".repeat(7);
+  assert.equal(nestedPoints(allman, "c"), 1, "brace on its own line");
+  const go = "func f() {\n" + Array.from({ length: 6 }, (_, i) => (i % 2 ? "if v, ok := m[k]; ok {" : "for i := 0; i < n; i++ {")).join("\n") + "\n}\n".repeat(7);
+  assert.equal(nestedPoints(go, "go"), 1, "Go init statements");
+  const rust = "fn f() {\n if a\n  && b {\n  let v = match x {\n   _ => loop {\n    while c {\n     for i in 0..3 {\n      if d { y(); }\n     }\n    }\n   }\n  };\n }\n}\n";
+  assert.equal(nestedPoints(rust, "rust"), 1, "multi-line conditions, match as an expression and in match arms");
+  const kotlin = "fun f() {\n if (a) {\n  for (x in y) {\n   while (b) {\n    val r = when (x) {\n     1 -> if (c) {\n       try {\n        z()\n       } catch (e: E) {}\n      } else {}\n     else -> 0\n    }\n   }\n  }\n }\n}\n";
+  assert.equal(nestedPoints(kotlin, "kotlin"), 1, "when branches");
+  const scala = "def f() = {\n if (a) {\n  for (x <- y) {\n   x match {\n    case 1 => while (b) {\n      if (c) {\n       if (d) {\n        z()\n       }\n      }\n     }\n   }\n  }\n }\n}\n";
+  assert.equal(nestedPoints(scala, "scala"), 1, "x match {");
+  assert.equal(nestedPoints("void f() {\n  const char *s = \"if (a) { if (b) { if (c) { if (d) { if (e) { if (f) {\";\n}\n", "c"), 0, "strings are ignored");
+});
+
+test("nested control flow in Python: indentation, with, def and continuation lines", () => {
+  const py = (headers: string[]) =>
+    "def f():\n" + headers.map((h, i) => "    ".repeat(i + 1) + h).join("\n") + "\n" + "    ".repeat(headers.length + 1) + "pass\n";
+  assert.equal(nestedPoints(py(["if a:", "for x in y:", "while b:", "try:", "if c:"]), "python"), 0);
+  assert.equal(nestedPoints(py(["if a:", "for x in y:", "while b:", "try:", "if c:", "async for z in w:"]), "python"), 1);
+  assert.equal(nestedPoints(py(["if a:", "for x in y:", "with open(p) as fh:", "while b:", "try:", "if c:"]), "python"), 0, "with is not control flow");
+  assert.equal(nestedPoints(py(["class A:", "def g(self):", "def h():", "if a:", "if b:", "if c:"]), "python"), 0);
+  const elifs = "def f():\n    if a:\n        pass\n" + "    elif b:\n        pass\n".repeat(8) + "    else:\n        pass\n";
+  assert.equal(nestedPoints(elifs, "python"), 0);
+  const continuation = "def f():\n    if a:\n        result = call(\n" + " ".repeat(40) + "if_value,\n        )\n";
+  assert.equal(nestedPoints(continuation, "python"), 0);
+});
+
+test("maxNesting changes the limit", () => {
+  assert.equal(nestedPoints(nestedC(3), "c", { maxNesting: 2 }), 1);
+  assert.equal(nestedPoints(nestedC(8), "c", { maxNesting: 8 }), 0);
 });
 
 test("mixed tabs and spaces are penalized", () => {
@@ -100,11 +180,14 @@ test("long lines are penalized and capped", () => {
 });
 
 test("sanitizeOptions repairs broken settings", () => {
-  assert.deepEqual(sanitizeOptions({ maxScore: "abc", maxLineLength: null, checkComments: "yes" }), {
+  assert.deepEqual(sanitizeOptions({ maxScore: "abc", maxLineLength: null, maxNesting: "deep", checkComments: "yes" }), {
     maxScore: 10,
     maxLineLength: 120,
+    maxNesting: 5,
     checkComments: true,
   });
+  assert.equal(sanitizeOptions({ maxNesting: 0 }).maxNesting, 1);
+  assert.equal(sanitizeOptions({ maxNesting: 3.6 }).maxNesting, 4);
   assert.equal(sanitizeOptions({ maxScore: 0 }).maxScore, 1, "maxScore 0 would make every file ass");
   assert.equal(sanitizeOptions({ maxScore: -3 }).maxScore, 1);
   assert.equal(sanitizeOptions({ maxScore: Infinity }).maxScore, 10);

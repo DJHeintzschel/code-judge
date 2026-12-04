@@ -16,6 +16,7 @@ interface Config {
   checkComments: boolean;
   useDiagnostics: boolean;
   maxLineLength: number;
+  maxNesting: number;
   excludedLanguages: string[];
 }
 
@@ -60,7 +61,12 @@ function readConfig(): Config {
   const action = c.get<unknown>("action");
   const countdown = c.get<unknown>("countdownSeconds");
   const excluded = c.get<unknown>("excludedLanguages");
-  const judge = sanitizeOptions({ maxScore: c.get("maxScore"), maxLineLength: c.get("maxLineLength"), checkComments: c.get("checkComments") });
+  const judge = sanitizeOptions({
+    maxScore: c.get("maxScore"),
+    maxLineLength: c.get("maxLineLength"),
+    maxNesting: c.get("maxNesting"),
+    checkComments: c.get("checkComments"),
+  });
   return {
     enabled: bool("enabled", true),
     action: ACTIONS.includes(action as Action) ? (action as Action) : "quit",
@@ -104,6 +110,7 @@ function judgeText(text: string, doc: vscode.TextDocument, diagnostics: Diagnost
     maxScore: cfg.maxScore,
     checkComments: cfg.checkComments,
     maxLineLength: cfg.maxLineLength,
+    maxNesting: cfg.maxNesting,
     diagnostics: cfg.useDiagnostics ? diagnostics : [],
   });
 }
