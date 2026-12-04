@@ -164,6 +164,68 @@ test("nested control flow in Python: indentation, with, def and continuation lin
   assert.equal(nestedPoints(continuation, "python"), 0);
 });
 
+const statements = (n: number, indent = "  ") => Array.from({ length: n }, (_, i) => `${indent}x${i} = f(${i});`).join("\n");
+const longFunctions = (text: string, lang: string, opts = {}) =>
+  judgeSource(text, lang, { checkComments: false, ...opts })
+    .findings.filter((f) => f.rule === "long-function")
+    .map((f) => `${f.line + 1}: ${f.message}`);
+
+test("long functions: 150 lines of code are fine, then 2 points per started 50 lines", () => {
+  const fn = (n: number) => `function a(x) {\n${statements(n)}\n}\n`;
+  assert.deepEqual(longFunctions(fn(150), "javascript"), []);
+  assert.deepEqual(longFunctions(fn(151), "javascript"), ['1: function "a" has 151 lines of code (max 150)']);
+  const points = (n: number) => judgeSource(fn(n), "javascript", { checkComments: false }).totals.find((t) => t.rule === "long-function")?.points;
+  assert.equal(points(200), 2);
+  assert.equal(points(201), 4);
+  assert.equal(points(1000), 6, "capped");
+});
+
+test("long functions: blank lines, comments and docstrings do not count", () => {
+  const commented = "function a() {\n" + statements(150).split("\n").map((l) => `${l}\n\n  // why`).join("\n") + "\n}\n";
+  assert.deepEqual(longFunctions(commented, "javascript"), []);
+  const docstring = 'def f():\n    """\n' + "    doc line\n".repeat(200) + '    """\n' + statements(150, "    ") + "\n";
+  assert.deepEqual(longFunctions(docstring, "python"), []);
+});
+
+test("long functions: recognized in many shapes", () => {
+  const body = statements(151);
+  const cases: Array<[string, string, string]> = [
+    [`class A {\n  async load(id) {\n${body}\n  }\n}\n`, "typescript", "load"],
+    [`const handler = async (req, res) => {\n${body}\n};\n`, "javascript", "handler"],
+    [`function a(\n  x,\n  y,\n) {\n${body}\n}\n`, "javascript", "a"],
+    [`int main(void)\n{\n${body}\n}\n`, "c", "main"],
+    [`class A {\n  public static void main(String[] args) throws IOException {\n${body}\n  }\n}\n`, "java", "main"],
+    [`func (r *Repo) Load(id int) (T, error) {\n${body}\n}\n`, "go", "Load"],
+    [`fn load(id: u32) -> Result<T, E> {\n${body}\n}\n`, "rust", "load"],
+    [`A::A(int x) : y(x), z(1) {\n${body}\n}\n`, "cpp", "A"],
+    [`def load(x):\n${statements(151, "    ")}\nprint(1)\n`, "python", "load"],
+    [`def load\n${body}\nend\n`, "ruby", "load"],
+    [`deploy() {\n${body}\n}\n`, "shellscript", "deploy"],
+    [`local function f()\n${body}\nend\n`, "lua", "f"],
+  ];
+  for (const [src, lang, name] of cases) {
+    assert.deepEqual(longFunctions(src, lang).map((f) => f.replace(/^\d+: /, "")), [`function "${name}" has 151 lines of code (max 150)`], `${lang}: ${name}`);
+  }
+});
+
+test("long functions: classes, objects, control flow, callbacks and bundle wrappers are not functions", () => {
+  const body = statements(300);
+  assert.deepEqual(longFunctions(`class A {\n${body}\n}\n`, "javascript"), []);
+  assert.deepEqual(longFunctions(`if (a) {\n${body}\n}\n`, "javascript"), []);
+  assert.deepEqual(longFunctions(`describe("x", () => {\n${body}\n});\n`, "javascript"), [], "test suites are callbacks");
+  assert.deepEqual(longFunctions(`(function () {\n${body}\n})();\n`, "javascript"), [], "IIFE");
+  assert.deepEqual(longFunctions(`},{"./a":1}],8:[function(require,module,exports){\n${body}\n}`, "javascript"), [], "browserify module");
+  assert.deepEqual(longFunctions(`x = {};\n})(function (require, exports) {\n${body}\n});\n`, "javascript"), [], "UMD wrapper");
+  const afterIife = `})(State || (State = {}));\nfunction create() {\n${statements(151)}\n}\n`;
+  assert.deepEqual(longFunctions(afterIife, "javascript"), ['2: function "create" has 151 lines of code (max 150)']);
+});
+
+test("maxFunctionLength changes the limit", () => {
+  assert.deepEqual(longFunctions(`function a() {\n${statements(30)}\n}\n`, "javascript", { maxFunctionLength: 20 }), [
+    '1: function "a" has 30 lines of code (max 20)',
+  ]);
+});
+
 test("maxNesting changes the limit", () => {
   assert.equal(nestedPoints(nestedC(3), "c", { maxNesting: 2 }), 1);
   assert.equal(nestedPoints(nestedC(8), "c", { maxNesting: 8 }), 0);
@@ -184,6 +246,7 @@ test("sanitizeOptions repairs broken settings", () => {
     maxScore: 10,
     maxLineLength: 120,
     maxNesting: 5,
+    maxFunctionLength: 150,
     checkComments: true,
   });
   assert.equal(sanitizeOptions({ maxNesting: 0 }).maxNesting, 1);

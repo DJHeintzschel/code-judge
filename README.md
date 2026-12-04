@@ -78,6 +78,7 @@ More details, all Zed settings and how it works under the hood: [`zed/README.md`
 | Line longer than `maxLineLength` (default 120) | 1 each | 5 |
 | Control flow (`if`, `for`, `while`, `switch`, `try`, ...) nested deeper than `maxNesting` (default 5) | 1 for the 6th level, 2 for the 7th, ... | 10 |
 | Blocks nested too deep, only in languages without control flow keywords (Haskell, Elm, OCaml, CSS, ...) | 1 per line | 5 |
+| Function longer than `maxFunctionLength` (default 150) lines of code | 2 per started 50 lines over | 6 |
 | Mixed tabs and spaces for indentation | 2 | 2 |
 | File longer than 1000 lines | 3 | 3 |
 | **Comment:** `TODO`, `FIXME`, `HACK`, `XXX` | 1 each | 5 |
@@ -86,6 +87,8 @@ More details, all Zed settings and how it works under the hood: [`zed/README.md`
 | **Comment:** more than 60 lines of code with no comments at all | 3 | 3 |
 
 Nesting counts only control flow: functions, classes, lambdas and object literals in between do not add a level, and an `else`, `elif` or `catch` belongs to its `if` or `try`. Nine levels deep is ass on its own (1 + 2 + 3 + 4 = 10 points).
+
+Function length counts only lines of code in the body: blank lines, comments and docstrings are free, so explaining your code never makes it longer. Classes, test suites (`describe(() => { ... })`) and other callbacks passed as arguments are not functions here.
 
 **When it strikes:** only when you make things **worse**. A file that was already ass before you touched it (an old `1967` somewhere, a legacy file full of TODOs) can still be edited, improved and saved. The status bar still tells you it is ass.
 
@@ -181,6 +184,7 @@ VS Code (`settings.json`):
 | `codeJudge.useDiagnostics` | `true` | Count errors and warnings from language extensions |
 | `codeJudge.maxLineLength` | `120` | Maximum line length |
 | `codeJudge.maxNesting` | `5` | How deep control flow may be nested before it costs points |
+| `codeJudge.maxFunctionLength` | `150` | Lines of code a function may have (blank lines and comments do not count) |
 | `codeJudge.excludedLanguages` | `[]` | Language ids that are never judged |
 
 Zed uses the same names without the `codeJudge.` prefix inside `lsp.code-judge.initialization_options`, see [`zed/README.md`](zed/README.md).

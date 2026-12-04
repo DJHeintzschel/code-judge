@@ -31,6 +31,11 @@ export interface ControlFlow {
   opener?: RegExp;
   /** Keywords that continue a structure instead of starting one, like `else` (Ruby's `when`, Nim's `of`). */
   branches?: string[];
+  /**
+   * Indentation languages: a line that starts a function (`def f():`), with the name in the group `name`. Brace
+   * languages recognize functions by their header (`fn f()`, `int main(void)`, `(x) =>`) and need no pattern.
+   */
+  functions?: RegExp;
   /** Indentation languages: `{ }` are blocks (shell functions), not brackets that continue a line. */
   bracesAreBlocks?: boolean;
 }
@@ -83,11 +88,14 @@ const braces = (max: number): Nesting => ({ kind: "braces", max });
 const C_CONTROL = ["if", "else", "for", "while", "do", "switch", "try", "catch", "finally"];
 const ctl = (keywords: string[], extra: Omit<ControlFlow, "keywords"> = {}): ControlFlow => ({ keywords, ...extra });
 const CONTROL_C = ctl(C_CONTROL);
-const CONTROL_PYTHON = ctl(["if", "elif", "else", "for", "while", "try", "except", "finally", "match"]);
+const CONTROL_PYTHON = ctl(["if", "elif", "else", "for", "while", "try", "except", "finally", "match"], {
+  functions: /^(?:async\s+)?(?:def|func)\s+(?<name>\w+)/,
+});
 // `when` is written at the indentation of its `case`, so it counts like `elsif`. Blocks only count for calls on a
 // receiver (`items.each do |x|`, `3.times do`), not for DSLs like `describe "x" do`.
 const CONTROL_RUBY = ctl(["if", "elsif", "else", "unless", "case", "when", "while", "until", "for", "loop", "begin", "rescue", "ensure"], {
   branches: ["when"],
+  functions: /^(?:(?:private|protected|public)\s+)?def\s+(?<name>[\w.!?=]+)/,
   opener: /\.\w+[!?]?(\(.*\))?\s+do\s*(\|[^|]*\|)?$/,
 });
 const indent = (columns: number, max: number): Nesting => ({ kind: "indent", columns, max });
@@ -375,7 +383,10 @@ define(["shellscript", "zsh", "bash", "fish"], {
   line: ["#"],
   lineNeedsBoundary: true,
   strings: [DQ_ML, SQ_RAW_ML],
-  nesting: indent(2, 10), control: ctl(["if", "elif", "else", "for", "while", "until", "case", "select"], { bracesAreBlocks: true }),
+  nesting: indent(2, 10), control: ctl(["if", "elif", "else", "for", "while", "until", "case", "select"], {
+    bracesAreBlocks: true,
+    functions: /^(?:function\s+(?<name>[\w-]+)|(?<name2>[\w-]+)\s*\(\s*\))/,
+  }),
   codeLike: CODE_SHELL,
 });
 define(["ruby"], {
@@ -411,7 +422,7 @@ define(["julia"], {
   strings: [TRIPLE_DQ, DQ_ML],
   charLiteral: SINGLE_CHAR,
   transposeQuote: true,
-  nesting: indent(4, 6), control: ctl(["if", "elseif", "else", "for", "while", "try", "catch", "finally"]),
+  nesting: indent(4, 6), control: ctl(["if", "elseif", "else", "for", "while", "try", "catch", "finally"], { functions: /^function\s+(?<name>[\w.!]+)/ }),
   codeLike: CODE_JULIA,
 });
 define(["elixir"], {
@@ -419,7 +430,9 @@ define(["elixir"], {
   lexer: "generic",
   line: ["#"],
   strings: [TRIPLE_DQ, TRIPLE_SQ, DQ_ML, SQ_ML],
-  nesting: indent(2, 10), control: ctl(["if", "unless", "else", "cond", "case", "with", "for", "try", "rescue", "catch", "after", "receive"]),
+  nesting: indent(2, 10), control: ctl(["if", "unless", "else", "cond", "case", "with", "for", "try", "rescue", "catch", "after", "receive"], {
+    functions: /^defp?\s+(?<name>[\w!?]+)/,
+  }),
   codeLike: CODE_ELIXIR,
 });
 define(["nim"], {
@@ -430,7 +443,10 @@ define(["nim"], {
   docPrefixes: ["##"],
   strings: [TRIPLE_DQ, DQ],
   charLiteral: SINGLE_CHAR,
-  nesting: indent(2, 12), control: ctl(["if", "elif", "else", "when", "case", "of", "for", "while", "try", "except", "finally", "block"], { branches: ["of"] }),
+  nesting: indent(2, 12), control: ctl(["if", "elif", "else", "when", "case", "of", "for", "while", "try", "except", "finally", "block"], {
+    branches: ["of"],
+    functions: /^(?:proc|func|method|iterator)\s+(?<name>`?[\w=]+)/,
+  }),
   codeLike: CODE_NIM,
 });
 define(["coffeescript"], {
@@ -439,7 +455,9 @@ define(["coffeescript"], {
   line: ["#"],
   block: [{ open: "###", close: "###" }],
   strings: [TRIPLE_DQ, TRIPLE_SQ, DQ, SQ, BACKTICK],
-  nesting: indent(2, 12), control: ctl(["if", "else", "unless", "for", "while", "until", "loop", "switch", "try", "catch", "finally"]),
+  nesting: indent(2, 12), control: ctl(["if", "else", "unless", "for", "while", "until", "loop", "switch", "try", "catch", "finally"], {
+    functions: /^(?:(?<name>[\w.@]+)\s*[:=]\s*)?(?:\([^)]*\)\s*)?[-=]>\s*$/,
+  }),
   codeLike: CODE_SCRIPT,
 });
 define(["powershell"], {
@@ -496,8 +514,11 @@ define(["sql", "plsql", "mysql", "postgres", "pgsql"], {
   nesting: null,
   codeLike: CODE_SQL,
 });
-define(["lua"], { name: "Lua", lexer: "generic", line: ["--"], strings: [DQ, SQ], special: luaLongBrackets, nesting: indent(2, 10), control: ctl(["if", "elseif", "else", "for", "while", "repeat"]), codeLike: CODE_LUA });
-define(["ada", "vhdl"], { name: "Ada / VHDL", lexer: "generic", line: ["--"], strings: [DQ_RAW], nesting: indent(3, 8), control: ctl(["if", "elsif", "else", "for", "while", "loop", "case", "select", "process"], { ignoreCase: true }), codeLike: CODE_ADA });
+define(["lua"], { name: "Lua", lexer: "generic", line: ["--"], strings: [DQ, SQ], special: luaLongBrackets, nesting: indent(2, 10), control: ctl(["if", "elseif", "else", "for", "while", "repeat"], { functions: /^(?:local\s+)?function\s+(?<name>[\w.:]+)|^(?:local\s+)?(?<name2>[\w.]+)\s*=\s*function\b/ }), codeLike: CODE_LUA });
+define(["ada", "vhdl"], { name: "Ada / VHDL", lexer: "generic", line: ["--"], strings: [DQ_RAW], nesting: indent(3, 8), control: ctl(["if", "elsif", "else", "for", "while", "loop", "case", "select", "process"], {
+    ignoreCase: true,
+    functions: /^(?:overriding\s+)?(?:procedure|function)\s+(?<name>\w+)/i,
+  }), codeLike: CODE_ADA });
 
 // Lisp family
 define(["clojure", "lisp", "commonlisp", "scheme", "racket", "fennel", "emacs-lisp"], {
@@ -551,7 +572,9 @@ define(["matlab", "octave"], {
   block: [{ open: "%{", close: "%}", atLineStart: true }],
   strings: [DQ, SQ_RAW],
   transposeQuote: true,
-  nesting: indent(4, 6), control: ctl(["if", "elseif", "else", "for", "parfor", "while", "switch", "try", "catch"]),
+  nesting: indent(4, 6), control: ctl(["if", "elseif", "else", "for", "parfor", "while", "switch", "try", "catch"], {
+    functions: /^function\s+(?:\[?[\w,\s]*\]?\s*=\s*)?(?<name>\w+)/,
+  }),
   codeLike: CODE_MATLAB,
 });
 define(["prolog"], { name: "Prolog", lexer: "generic", line: ["%"], block: [C_BLOCK], strings: [DQ, SQ], nesting: null, codeLike: CODE_PROLOG });
@@ -567,14 +590,20 @@ define(["latex", "tex", "bibtex"], {
 });
 
 // Other line-comment styles
-define(["vb", "vba"], { name: "Visual Basic", lexer: "generic", line: ["'"], lineAtLineStart: ["REM"], strings: [DQ_RAW], nesting: indent(4, 6), control: ctl(["if", "elseif", "else", "for", "while", "do", "select", "try", "catch", "finally"], { ignoreCase: true }), codeLike: CODE_VB });
+define(["vb", "vba"], { name: "Visual Basic", lexer: "generic", line: ["'"], lineAtLineStart: ["REM"], strings: [DQ_RAW], nesting: indent(4, 6), control: ctl(["if", "elseif", "else", "for", "while", "do", "select", "try", "catch", "finally"], {
+    ignoreCase: true,
+    functions: /^(?:(?:public|private|friend|protected|shared|overrides|overridable|static|async)\s+)*(?:sub|function)\s+(?<name>\w+)/i,
+  }), codeLike: CODE_VB });
 define(["bat"], { name: "Batch", lexer: "generic", lineAtLineStart: ["::", "REM", "@REM"], strings: [], nesting: null, codeLike: CODE_BAT, requireComments: false });
 define(["fortran", "fortran-modern", "FortranFreeForm", "fortran_free-form"], {
   name: "Fortran",
   lexer: "generic",
   line: ["!"],
   strings: [DQ_RAW, SQ_RAW],
-  nesting: indent(2, 10), control: ctl(["if", "else", "elseif", "do", "select", "where", "forall"], { ignoreCase: true }),
+  nesting: indent(2, 10), control: ctl(["if", "else", "elseif", "do", "select", "where", "forall"], {
+    ignoreCase: true,
+    functions: /^(?!end\b)(?:[\w(),*=\s]*\s)?(?:subroutine|function)\s+(?<name>\w+)/i,
+  }),
   codeLike: CODE_FORTRAN,
 });
 define(["asm", "nasm", "arm", "riscv", "mips"], { name: "Assembly", lexer: "generic", line: [";", "#"], strings: [DQ], nesting: null, codeLike: CODE_ASM });

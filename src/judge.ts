@@ -8,6 +8,7 @@ export type RuleId =
   | "long-line"
   | "deep-nesting"
   | "nested-control-flow"
+  | "long-function"
   | "mixed-indentation"
   | "long-file"
   | "todo-comment"
@@ -32,6 +33,8 @@ export const RULES: Record<RuleId, RuleSpec> = {
   "deep-nesting": { points: 1, cap: 5 },
   /** Per level over `maxNesting`: the 6th nested `if` costs 1, the 7th 2, ... Deep enough alone makes code ass. */
   "nested-control-flow": { points: 1, cap: 10 },
+  /** Per started 50 lines of code over `maxFunctionLength`. */
+  "long-function": { points: 2, cap: 6 },
   "mixed-indentation": { points: 2, cap: 2 },
   "long-file": { points: 3, cap: 3 },
   "todo-comment": { points: 1, cap: 5 },
@@ -95,6 +98,7 @@ export function sanitizeOptions(raw: {
   maxScore?: unknown;
   maxLineLength?: unknown;
   maxNesting?: unknown;
+  maxFunctionLength?: unknown;
   checkComments?: unknown;
 }): Omit<JudgeOptions, "diagnostics"> {
   const num = (v: unknown, fallback: number, min: number, max: number) =>
@@ -103,6 +107,7 @@ export function sanitizeOptions(raw: {
     maxScore: num(raw.maxScore, DEFAULT_OPTIONS.maxScore, 1, 1000),
     maxLineLength: num(raw.maxLineLength, DEFAULT_OPTIONS.maxLineLength, 20, 10000),
     maxNesting: Math.round(num(raw.maxNesting, DEFAULT_OPTIONS.maxNesting, 1, 50)),
+    maxFunctionLength: Math.round(num(raw.maxFunctionLength, DEFAULT_OPTIONS.maxFunctionLength, 10, 100000)),
     checkComments: typeof raw.checkComments === "boolean" ? raw.checkComments : DEFAULT_OPTIONS.checkComments,
   };
 }
@@ -116,6 +121,8 @@ export interface JudgeOptions {
   maxLineLength: number;
   /** Control flow (`if`, `for`, `while`, ...) nested deeper than this is penalized. */
   maxNesting: number;
+  /** Functions with more lines of code than this (blank lines and comments do not count) are penalized. */
+  maxFunctionLength: number;
   /** Diagnostics from language extensions. */
   diagnostics: DiagnosticInfo[];
 }
@@ -125,6 +132,7 @@ export const DEFAULT_OPTIONS: JudgeOptions = {
   checkComments: true,
   maxLineLength: 120,
   maxNesting: 5,
+  maxFunctionLength: 150,
   diagnostics: [],
 };
 
@@ -262,18 +270,22 @@ function controlKeyword(header: string, control: ControlFlow): string | undefine
 const CONTINUES_LINE = /^(?:&&|\|\||[.?:+\-*/%|&^]|and\b|or\b)/;
 const LINE_CONTINUES = /(?:&&|\|\||[=+\-*/%|&^?:,]|\band|\bor)$/;
 
+interface StatementPart {
+  text: string;
+  line: number;
+  afterNewline: boolean;
+}
+
 /**
- * Finds the control flow header in the code before a `{`.
+ * Splits the code before a `{` into statements, at `;` and line breaks outside of brackets.
  *
- * `text` is everything since the previous `{` or `}`, so it can hold earlier statements too. The header is the last
- * statement, joined with the lines it continues (`if a\n && b`) and with Go's init statements (`if x := f(); x {`).
+ * `text` is everything since the previous `{` or `}`, so it can hold earlier statements too.
  *
- * @returns The keyword and the line of the header, or undefined if the block is not control flow.
+ * @returns The statements, or undefined if a bracket is still open: then the `{` is a lambda or an object argument
+ *   (`if (xs.some((x) => {`, `describe("x", () => {`), not the block of a statement.
  */
-function controlHeader(text: string, firstLine: number, control: ControlFlow): { keyword: string; line: number } | undefined {
-  // Split into statements at `;` and line breaks outside of brackets. A `{` inside open brackets is a lambda or an
-  // object argument, not the block of the statement.
-  const parts: Array<{ text: string; line: number; afterNewline: boolean }> = [];
+function statementParts(text: string, firstLine: number): StatementPart[] | undefined {
+  const parts: StatementPart[] = [];
   let depth = 0;
   let line = firstLine;
   let current = "";
@@ -287,9 +299,15 @@ function controlHeader(text: string, firstLine: number, control: ControlFlow): {
     current = "";
   };
   for (const ch of text) {
+    if (ch === "\n") line++;
+    if ((ch === ")" || ch === "]") && depth === 0) {
+      // Closes a bracket opened before the previous `{`/`}` (`})(function () {`, `}],8:[function () {`): what came
+      // so far belongs to that outer expression.
+      current = "";
+      continue;
+    }
     if (ch === "(" || ch === "[") depth++;
     else if (ch === ")" || ch === "]") depth--;
-    if (ch === "\n") line++;
     if (depth === 0 && (ch === ";" || ch === "\n")) {
       flush();
       if (ch === "\n") afterNewline = true;
@@ -300,10 +318,19 @@ function controlHeader(text: string, firstLine: number, control: ControlFlow): {
   }
   if (depth > 0) return undefined;
   flush();
+  return parts;
+}
 
+/**
+ * Finds the header of a block: the last statement, or one it continues (`if a\n && b`, Go's `if x := f(); x {`).
+ *
+ * @param match - Tells whether a statement is the wanted kind of header and returns what it found.
+ * @returns The first match walking back from the last statement, with its line.
+ */
+function findHeader<T>(parts: StatementPart[], match: (text: string) => T | undefined): { found: T; line: number } | undefined {
   for (let k = parts.length - 1; k >= 0; k--) {
-    const keyword = controlKeyword(parts[k].text, control);
-    if (keyword) return { keyword, line: parts[k].line };
+    const found = match(parts[k].text);
+    if (found !== undefined) return { found, line: parts[k].line };
     if (k === 0) break;
     const joined = !parts[k].afterNewline || CONTINUES_LINE.test(parts[k].text) || LINE_CONTINUES.test(parts[k - 1].text);
     if (!joined) break;
@@ -311,33 +338,103 @@ function controlHeader(text: string, firstLine: number, control: ControlFlow): {
   return undefined;
 }
 
+/** Declarations whose block is not a function body, even with parentheses: `class A(val x: Int) {`, `new Runnable() {`. */
+const NOT_A_FUNCTION = /(?:^|[\s@])(?:class|struct|interface|enum|object|record|namespace|impl|trait|extension|protocol|union|module|new|synchronized)\b/;
+const FUNCTION_KEYWORD = /(?:^|\s)(?:function\*?|fn|func|fun|def|sub|proc)\s/;
+/** `name(args)` followed only by modifiers or a return type: `int main(void)`, `foo() const`, `f(): Int`, `g() throws E`. */
+const CALL_SHAPED = /[\w$>\]]\s*\([^]*\)\s*(?:[^(){}=;]|=>)*$/;
+const NOT_A_NAME = new Set(["function", "fn", "func", "fun", "def", "sub", "proc", "async", "await", "static", "get", "set", "return"]);
+
+/**
+ * Tells whether a block header starts a function: `function f(x)`, `fn f() -> T`, `int main(void)`, `void m() throws E`,
+ * `async load(id)`, `const f = (x) =>`.
+ *
+ * @returns The function's name ("anonymous" for lambdas), or undefined if the header is not a function.
+ */
+function functionName(header: string, control: ControlFlow): string | undefined {
+  if (controlKeyword(header, control)) return undefined;
+  const beforeArgs = header.split("(")[0];
+  if (NOT_A_FUNCTION.test(beforeArgs)) return undefined;
+  if (/=>\s*$/.test(header)) {
+    const assigned = /([\w$]+)\s*[:=]\s*(?:async\s*)?(?:\([^]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*$/.exec(header);
+    return assigned ? assigned[1] : "anonymous";
+  }
+  if (!FUNCTION_KEYWORD.test(` ${header}`) && !CALL_SHAPED.test(header)) return undefined;
+  for (const m of header.matchAll(/([A-Za-z_$~][\w$]*)\s*(?:<[^()]*>)?\s*\(/g)) {
+    if (!NOT_A_NAME.has(m[1])) return m[1];
+  }
+  return /(?:fn|func|fun|def|sub|proc)\s+([\w$]+)/.exec(header)?.[1] ?? "anonymous";
+}
+
 /** Further branches of a structure that is already counted: an `if` with an `else` costs once. */
 const BRANCHES = new Set(["else", "elif", "elsif", "elseif", "catch", "except", "finally", "rescue", "ensure", "after"]);
 
-function pushControlFinding(findings: Finding[], control: ControlFlow, keyword: string, line: number, depth: number, max: number): void {
-  if (depth <= max || BRANCHES.has(keyword) || control.branches?.includes(keyword)) return;
-  findings.push({
-    rule: "nested-control-flow",
-    line,
-    weight: depth - max,
-    message: `"${keyword}" nested ${depth} levels deep (max ${max})`,
-  });
+/** Limits for the structure rules. */
+interface StructureLimits {
+  maxNesting: number;
+  maxFunctionLength: number;
 }
 
-/** Control flow in brace languages: every `{` whose header is `if`, `for`, `while`, ... opens a level. */
-function checkControlBraces(codeLines: string[], control: ControlFlow, max: number, findings: Finding[]): void {
-  const stack: boolean[] = [];
+/**
+ * Collects the structure findings of one file: nested control flow and long functions.
+ *
+ * `codeLineCount(from, to)` counts the lines with code in `[from, to)`: blank lines, comments and docstrings do not
+ * make a function long.
+ */
+class StructureFindings {
+  private readonly prefix: number[] = [0];
+
+  constructor(
+    codeLines: string[],
+    private readonly control: ControlFlow,
+    private readonly limits: StructureLimits,
+    private readonly findings: Finding[],
+  ) {
+    for (const code of codeLines) this.prefix.push(this.prefix[this.prefix.length - 1] + (code.trim() ? 1 : 0));
+  }
+
+  nestedControl(keyword: string, line: number, depth: number): void {
+    const max = this.limits.maxNesting;
+    if (depth <= max || BRANCHES.has(keyword) || this.control.branches?.includes(keyword)) return;
+    this.findings.push({ rule: "nested-control-flow", line, weight: depth - max, message: `"${keyword}" nested ${depth} levels deep (max ${max})` });
+  }
+
+  /** A function declared on line `line` ended; its body is the lines `[bodyStart, bodyEnd)`. */
+  functionEnded(name: string, line: number, bodyStart: number, bodyEnd: number): void {
+    const max = this.limits.maxFunctionLength;
+    const end = Math.min(bodyEnd, this.prefix.length - 1);
+    const length = end > bodyStart ? this.prefix[end] - this.prefix[bodyStart] : 0;
+    if (length <= max) return;
+    this.findings.push({
+      rule: "long-function",
+      line,
+      weight: Math.ceil((length - max) / FUNCTION_LENGTH_STEP),
+      message: `function "${name}" has ${length} lines of code (max ${max})`,
+    });
+  }
+}
+
+/** Every started 50 lines over the limit cost the rule's points once more. */
+const FUNCTION_LENGTH_STEP = 50;
+
+/** Brace languages: every `{` whose header is `if`, `for`, ... opens a control level; function blocks are measured. */
+function checkStructureBraces(codeLines: string[], out: StructureFindings, control: ControlFlow): void {
+  const stack: Array<{ control: boolean; fn?: { name: string; line: number; open: number } }> = [];
   let depth = 0;
   let header = "";
   let headerLine = 0;
   codeLines.forEach((code, i) => {
     for (const ch of code) {
       if (ch === "{") {
-        const found = controlHeader(header, headerLine, control);
-        stack.push(found !== undefined);
-        if (found) pushControlFinding(findings, control, found.keyword, found.line, ++depth, max);
+        const parts = statementParts(header, headerLine);
+        const ctl = parts && findHeader(parts, (text) => controlKeyword(text, control));
+        const fn = parts && !ctl ? findHeader(parts, (text) => functionName(text, control)) : undefined;
+        stack.push({ control: ctl !== undefined, fn: fn && { name: fn.found, line: fn.line, open: i } });
+        if (ctl) out.nestedControl(ctl.found, ctl.line, ++depth);
       } else if (ch === "}") {
-        if (stack.pop()) depth--;
+        const block = stack.pop();
+        if (block?.control) depth--;
+        if (block?.fn) out.functionEnded(block.fn.name, block.fn.line, block.fn.open + 1, i);
       } else {
         header += ch;
         continue;
@@ -349,28 +446,39 @@ function checkControlBraces(codeLines: string[], control: ControlFlow, max: numb
   });
 }
 
-/** Control flow in indentation languages: a line starting with `if`, `for`, ... opens a level for the lines below it. */
-function checkControlIndent(rawLines: string[], codeLines: string[], control: ControlFlow, max: number, findings: Finding[]): void {
-  const open: Array<{ indent: number; control: boolean }> = [];
+/**
+ * Indentation languages: a line starting with `if`, `for`, ... opens a control level for the lines below it, and a
+ * line matching the language's function pattern (`def f():`) starts a function that lasts while lines are indented deeper.
+ */
+function checkStructureIndent(rawLines: string[], codeLines: string[], out: StructureFindings, control: ControlFlow): void {
+  const open: Array<{ indent: number; control: boolean; fn?: { name: string; line: number } }> = [];
+  const close = (entry: (typeof open)[number], end: number) => {
+    if (entry.fn) out.functionEnded(entry.fn.name, entry.fn.line, entry.fn.line + 1, end);
+  };
   const [opening, closing] = control.bracesAreBlocks ? ["([", ")]"] : ["([{", ")]}"];
   let bracketDepth = 0;
   codeLines.forEach((code, i) => {
     if (bracketDepth === 0 && startsWithCode(rawLines[i], code)) {
       const indent = indentColumns(leadingWhitespace(code));
-      while (open.length > 0 && open[open.length - 1].indent >= indent) open.pop();
-      const keyword = controlKeyword(code.trim(), control);
-      if (keyword) pushControlFinding(findings, control, keyword, i, open.filter((o) => o.control).length + 1, max);
-      open.push({ indent, control: keyword !== undefined });
+      while (open.length > 0 && open[open.length - 1].indent >= indent) close(open.pop()!, i);
+      const text = code.trim();
+      const keyword = controlKeyword(text, control);
+      if (keyword) out.nestedControl(keyword, i, open.filter((o) => o.control).length + 1);
+      const fn = !keyword && control.functions?.exec(text);
+      const name = fn ? (fn.groups?.name ?? fn.groups?.name2 ?? "anonymous") : undefined;
+      open.push({ indent, control: keyword !== undefined, fn: name ? { name, line: i } : undefined });
     }
     bracketDepth = Math.max(0, bracketDepth + countBrackets(code, opening, closing));
   });
+  while (open.length > 0) close(open.pop()!, codeLines.length);
 }
 
-function checkNesting(rawLines: string[], codeLines: string[], spec: LanguageSpec, maxNesting: number, findings: Finding[]): void {
+function checkStructure(rawLines: string[], codeLines: string[], spec: LanguageSpec, limits: StructureLimits, findings: Finding[]): void {
   if (!spec.nesting) return;
   if (!spec.control) return checkBlockDepth(rawLines, codeLines, spec, findings);
-  if (spec.nesting.kind === "braces") checkControlBraces(codeLines, spec.control, maxNesting, findings);
-  else checkControlIndent(rawLines, codeLines, spec.control, maxNesting, findings);
+  const out = new StructureFindings(codeLines, spec.control, limits, findings);
+  if (spec.nesting.kind === "braces") checkStructureBraces(codeLines, out, spec.control);
+  else checkStructureIndent(rawLines, codeLines, out, spec.control);
 }
 
 function checkIndentation(rawLines: string[], codeLines: string[], findings: Finding[]): void {
@@ -438,7 +546,7 @@ export function judgeSource(text: string, languageId: string, options: Partial<J
     findings.push({ rule: d.severity === "error" ? "diagnostic-error" : "diagnostic-warning", line: d.line, message: `${d.severity}: ${source}${d.message}` });
   }
   checkLongLines(rawLines.map((l) => l.replace(/\r$/, "")), opts.maxLineLength, findings);
-  checkNesting(rawLines, codeLines, spec, opts.maxNesting, findings);
+  checkStructure(rawLines, codeLines, spec, opts, findings);
   checkIndentation(rawLines, codeLines, findings);
   if (rawLines.length > MAX_FILE_LINES) {
     findings.push({ rule: "long-file", line: MAX_FILE_LINES, message: `file has ${rawLines.length} lines (max ${MAX_FILE_LINES})` });

@@ -118,6 +118,12 @@
           "maximum": 50,
           "description": "Control flow (if, for, while, switch, try, ...) nested deeper than this is penalized: 1 point for the first level over the limit, 2 for the next, and so on."
         },
+        "codeJudge.maxFunctionLength": {
+          "type": "number",
+          "default": 150,
+          "minimum": 10,
+          "description": "Functions with more lines of code than this are penalized: 2 points for every started 50 lines over the limit. Blank lines and comments do not count."
+        },
         "codeJudge.excludedLanguages": {
           "type": "array",
           "items": {
